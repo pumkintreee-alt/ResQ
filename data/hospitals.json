@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "hospitals": [
+    { "id": "H01", "name": "Sandeman Provincial (Civil) Hospital", "locationId": "N01" },
+    { "id": "H02", "name": "Bolan Medical Complex Hospital", "locationId": "N02" },
+    { "id": "H03", "name": "Fatima Jinnah Institute of Chest Diseases", "locationId": "N03" },
+    { "id": "H04", "name": "Mohtarma Shaheed Benazir Bhutto General Hospital", "locationId": "N04" },
+    { "id": "H05", "name": "Sheikh Khalifa Bin Zayed Hospital", "locationId": "N05" }
+  ]
+}

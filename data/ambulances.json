@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "ambulances": [
+    { "id": "AMB-01", "name": "Simulated ambulance 01", "baseLocationId": "N06" },
+    { "id": "AMB-02", "name": "Simulated ambulance 02", "baseLocationId": "N06" },
+    { "id": "AMB-03", "name": "Simulated ambulance 03", "baseLocationId": "N07" },
+    { "id": "AMB-04", "name": "Simulated ambulance 04", "baseLocationId": "N08" },
+    { "id": "AMB-05", "name": "Simulated ambulance 05", "baseLocationId": "N08" }
+  ]
+}
