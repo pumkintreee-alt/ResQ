@@ -1,4 +1,4 @@
-# ResQ: Quetta Emergency Response & Ambulance Dispatch Simulation
+﻿# ResQ: Quetta Emergency Response & Ambulance Dispatch Simulation
 
 ![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white)
 ![CMake](https://img.shields.io/badge/CMake-Build-064F8C?style=for-the-badge&logo=cmake&logoColor=white)
@@ -179,15 +179,15 @@ Without CMake: see `docs/setup/BUILD_WINDOWS.md`, section 6.
 
 
 
-* `docs/algorithms/README.md` â€” how the heap, graph, BFS, Dijkstra, traffic cost, selection and lifecycle work.
+* `docs/algorithms/README.md` Ã¢â‚¬â€ how the heap, graph, BFS, Dijkstra, traffic cost, selection and lifecycle work.
 
-* `docs/VIVA_PREP.md` â€” likely instructor questions with answers.
+* `docs/VIVA_PREP.md` Ã¢â‚¬â€ likely instructor questions with answers.
 
-* `docs/architecture/API.md` â€” every API endpoint.
+* `docs/architecture/API.md` Ã¢â‚¬â€ every API endpoint.
 
-* `docs/testing/PHASE3_TEST_RESULTS.md` â€” what was actually run and what was not.
+* `docs/testing/PHASE3_TEST_RESULTS.md` Ã¢â‚¬â€ what was actually run and what was not.
 
-* `docs/setup/data-verification.md` â€” road-network and location-data notes and verification limitations.
+* `docs/setup/data-verification.md` Ã¢â‚¬â€ road-network and location-data notes and verification limitations.
 
 
 
@@ -206,3 +206,21 @@ Without CMake: see `docs/setup/BUILD_WINDOWS.md`, section 6.
 * Emergency priorities are demonstration labels, not medical triage.
 
 * ResQ is an educational DSA simulation and must not be used to request or coordinate real emergency assistance.
+
+
+## Documentation
+
+- [System Architecture](docs/architecture/RESQ_ARCHITECTURE.md)
+- [Project Structure](docs/architecture/PROJECT_STRUCTURE.md)
+- [API Reference](docs/architecture/API.md)
+- [DSA Algorithms](docs/algorithms/README.md)
+- [DSA Visual Diagrams](docs/algorithms/DSA_DIAGRAMS.md)
+- [DSA Testing Report](docs/testing/DSA_TEST_REPORT.md)
+- [Frontend Testing Report](docs/testing/FRONTEND_TEST_REPORT.md)
+- [Build Instructions](docs/setup/BUILD_WINDOWS.md)
+- [Viva Preparation](docs/VIVA_PREP.md)
+- [Project Roadmap](docs/ROADMAP.md)
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for project guidelines.
