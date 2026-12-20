@@ -108,6 +108,7 @@ void registerRejectsUnknownLocationInvalidPriorityAndBadDescription() {
     Emergency created;
     CHECK(failedWith(manager.registerEmergency("NOWHERE", "x", Priority::High, created), errors::kUnknownLocation));
     CHECK(failedWith(manager.registerEmergency("A", "x", static_cast<Priority>(99), created), errors::kInvalidPriority));
+    CHECK(failedWith(manager.registerEmergency("A", "x", Priority::High, created, "Unknown"), errors::kInvalidField));
     CHECK(failedWith(manager.registerEmergency("A", "", Priority::High, created), errors::kInvalidField));
     CHECK(failedWith(manager.registerEmergency("A", "   \t ", Priority::High, created), errors::kInvalidField));
     CHECK(failedWith(manager.registerEmergency("A", std::string(kDefaultMaxDescriptionLength + 1, 'x'),
@@ -361,6 +362,35 @@ void hospitalOptionsAreSortedAndUnreachableOnesComeLast() {
     CHECK(failedWith(manager.hospitalOptions("EM-9999", options), errors::kEmergencyNotFound));
 }
 
+void hospitalSpecialtiesFilterBeforeRoutingAndFareIsCalculated() {
+    DispatchManager manager;
+    auto hospitals = allHospitals();
+    hospitals[0].specialties = {"Cardiac"};
+    hospitals[1].specialties = {"General"};
+    hospitals[2].specialties = {"Respiratory"};
+    CHECK(manager.initialize(makeNetwork(), allAmbulances(), hospitals, kSpeedKmh).ok);
+
+    Emergency emergency;
+    CHECK(manager.registerEmergency("D", "cardiac event", Priority::High, emergency, "Cardiac").ok);
+    std::vector<HospitalOption> options;
+    CHECK(manager.hospitalOptions(emergency.id, options).ok);
+    CHECK_EQ(options.size(), static_cast<std::size_t>(3));
+    CHECK(options[0].eligible);
+    CHECK_EQ(options[0].hospitalId, std::string("H1"));
+    CHECK(nearlyEqual(options[0].distanceKm, 4.0));
+    CHECK(nearlyEqual(options[0].estimatedMinutes, 8.0));
+    CHECK(nearlyEqual(options[0].fare.totalPkr, 480.0));
+    CHECK(!options[1].eligible);
+    CHECK(!options[1].reachable); // unsuitable hospitals are not routed
+    CHECK(!options[2].eligible);
+
+    Emergency updated;
+    CHECK(manager.confirmAssignment(emergency.id, "AMB-02", updated).ok);
+    CHECK(failedWith(manager.selectHospital(emergency.id, "H2", updated), errors::kHospitalUnsuitable));
+    CHECK(manager.selectHospital(emergency.id, "H1", updated).ok);
+    CHECK(nearlyEqual(updated.hospitalFareTotalPkr, 480.0));
+}
+
 void selectHospitalValidatesEverything() {
     DispatchManager manager = makeManager();
     const Emergency emergency = registerOk(manager, "D", Priority::High);
@@ -602,6 +632,7 @@ void runDispatchManagerTests() {
     RUN_TEST(confirmRejectsUnknownRecordsAndOutOfOrderEmergencies);
     RUN_TEST(hospitalOptionsAreSortedAndUnreachableOnesComeLast);
     RUN_TEST(selectHospitalValidatesEverything);
+    RUN_TEST(hospitalSpecialtiesFilterBeforeRoutingAndFareIsCalculated);
     RUN_TEST(fullLifecycleReleasesTheAmbulance);
     RUN_TEST(invalidStatusTransitionsAreRefused);
     RUN_TEST(aReleasedAmbulanceCanBeAssignedAgain);

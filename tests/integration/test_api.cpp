@@ -204,6 +204,10 @@ void readEndpointsOnAnEmptySystem() {
     CHECK_EQ(map.status, 200);
     CHECK_EQ(map.body.at("locations").size(), static_cast<std::size_t>(7));
     CHECK_EQ(map.body.at("roads").size(), static_cast<std::size_t>(7));
+    CHECK(map.body.contains("roadGeometry"));
+    CHECK_EQ(map.body.at("roadGeometry").at("points").size(), static_cast<std::size_t>(7));
+    CHECK_EQ(map.body.at("roadGeometry").at("edges").size(), static_cast<std::size_t>(7));
+    CHECK(map.body.at("roadGeometry").contains("wayIds"));
 
     const Reply ambulances = gServer->get("/api/ambulances");
     CHECK_EQ(ambulances.status, 200);

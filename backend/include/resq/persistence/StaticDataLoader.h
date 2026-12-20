@@ -34,6 +34,11 @@ struct LocationMeta {
     std::optional<double> latitude;
     std::optional<double> longitude;
     bool verified = false;
+    std::optional<double> roadLatitude;
+    std::optional<double> roadLongitude;
+    std::optional<double> snapDistanceMeters;
+    std::string matchedRoadName;
+    std::string matchedRoadClass;
 };
 
 struct RoadMeta {
@@ -51,6 +56,10 @@ struct DatasetInfo {
     std::vector<RoadMeta> roads;
     bool allVerified = false;  // true only if EVERY location and road is verified
     std::string dataNote;
+    std::string roadNetworkSource;
+    std::string roadNetworkAttribution;
+    std::string roadNetworkLicense;
+    std::size_t roadNetworkJunctions = 0;
 };
 
 struct StaticData {
@@ -58,6 +67,7 @@ struct StaticData {
     std::vector<Ambulance> ambulances;
     std::vector<Hospital> hospitals;
     double assumedSpeedKmh = 0.0;
+    FarePolicy farePolicy;
     DatasetInfo info;
 };
 

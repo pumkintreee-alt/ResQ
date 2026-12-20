@@ -520,8 +520,8 @@ test('about: shows real data status, checks the connection and explains map supp
   await page.click('[data-testid=check-connection]');
   await page.waitForFunction(() => /OK, answered in/.test(document.querySelector('[data-testid=connection-panel]').textContent));
   await page.click('[data-testid=check-map]');
-  await page.waitForFunction(() => /not installed|Leaflet is installed/.test(document.querySelector('[data-testid=leaflet-message]').textContent));
-  assert.match(await text(page, '[data-testid=leaflet-message]'), /vendor\/leaflet|Leaflet is installed/);
+  await page.waitForFunction(() => /Canvas map renderer is available|does not provide the 2D canvas/.test(document.querySelector('[data-testid=map-message]').textContent));
+  assert.match(await text(page, '[data-testid=map-message]'), /Canvas map renderer/);
   await shot(page, '15-about');
 }, { allowConsole: ['Failed to load resource', '404', 'MIME type'] });
 

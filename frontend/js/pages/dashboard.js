@@ -60,7 +60,6 @@ export default {
         statCard({ label: 'Completed', value: c.completed, sub: 'finished emergencies', color: 'var(--completed)', iconName: 'checkCircle', href: '#/records?status=Completed', testid: 'stat-completed' }),
         statCard({ label: 'Available', value: c.ambulancesAvailable, sub: `ambulances ready · ${c.ambulancesAvailable + c.ambulancesBusy} in the fleet`, color: 'var(--ok)', iconName: 'ambulance', href: '#/fleet?status=Available', testid: 'stat-available' }),
         statCard({ label: 'Active trips', value: c.activeTrips, sub: `${c.enRoute} en route (simulated)`, color: 'var(--enroute)', iconName: 'dispatch', href: '#/dispatch', testid: 'stat-active' }),
-        statCard({ label: 'Road traffic', value: c.roadsHeavy + c.roadsBlocked, sub: `heavy or blocked of ${c.roads} roads (simulated)`, color: c.roadsBlocked ? 'var(--danger)' : 'var(--warn)', iconName: 'network', href: '#/dispatch', testid: 'stat-traffic' }),
         statCard({ label: 'Busy', value: c.ambulancesBusy, sub: 'ambulances on an emergency', color: 'var(--warn)', iconName: 'ambulance', href: '#/fleet?status=Busy', testid: 'stat-busy' }));
 
       // next emergency
@@ -92,8 +91,7 @@ export default {
 
       replaceChildren(notice,
         h('p', null, dashboard.notice),
-        h('p', { class: 'hint' }, `ETAs are simulated: assumed average speed ${dashboard.assumedAverageSpeedKmh} km/h multiplied by simulated traffic levels. There is no live traffic or GPS. Trips run ${dashboard.timeScale}× faster than real time.`),
-        h('p', { class: 'hint' }, `${c.locations} locations · ${c.roads} roads · ${c.hospitals} hospitals loaded from the local data files.`));
+        h('p', { class: 'hint' }, `ETAs are simulated: assumed average speed ${dashboard.assumedAverageSpeedKmh} km/h multiplied by simulated traffic levels. There is no live traffic or GPS. Trips run ${dashboard.timeScale}× faster than real time.`));
     }
 
     const unsubscribe = store.subscribe(render);

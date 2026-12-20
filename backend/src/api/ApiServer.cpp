@@ -24,8 +24,8 @@ const char* const kSimulationNotice =
     "Educational simulation only. Not a real emergency service. Priorities are demonstration "
     "labels, not medical triage.";
 const char* const kEstimateNote =
-    "Simulated estimate from road distance, simulated traffic levels and an assumed average speed. "
-    "No live traffic, no GPS.";
+    "Estimated road distance and travel time from the emergency pickup to the hospital. "
+    "Fare is an illustrative simulation estimate, not a real ambulance charge.";
 const char* const kTrafficNotice =
     "Traffic levels are SIMULATED. They are chosen on this screen and are not live traffic data.";
 
@@ -62,7 +62,8 @@ int httpStatusFor(const std::string& code) {
     if (code == errors::kInvalidState || code == errors::kInvalidTransition ||
         code == errors::kNotNextInQueue || code == errors::kNoPendingEmergency ||
         code == errors::kAmbulanceBusy || code == errors::kAmbulanceUnreachable ||
-        code == errors::kHospitalUnreachable || code == errors::kHospitalRequired) {
+        code == errors::kHospitalUnreachable || code == errors::kHospitalRequired ||
+        code == errors::kHospitalUnsuitable) {
         return 409;  // valid request, but it conflicts with the current state
     }
     if (code == errors::kInconsistentData || code == errors::kPersistenceFailed) {
@@ -169,6 +170,14 @@ json locationRef(const Graph& graph, const std::string& locationId) {
     item["id"] = locationId;
     const int index = graph.indexOf(locationId);
     item["name"] = index >= 0 ? graph.nameOf(index) : std::string();
+    if (index >= 0 && graph.hasCoordinates(index)) {
+        const GeoPoint& point = graph.coordinatesOf(index);
+        item["latitude"] = point.latitude;
+        item["longitude"] = point.longitude;
+    } else {
+        item["latitude"] = nullptr;
+        item["longitude"] = nullptr;
+    }
     return item;
 }
 
@@ -201,6 +210,11 @@ json segmentsToJson(const DispatchManager& manager, const std::vector<RouteSegme
         item["to"] = locationRef(manager.graph(), segment.toLocationId);
         item["roadName"] = segment.roadName;
         item["distanceKm"] = roundKm(segment.distanceKm);
+        if (segment.edgeId >= 0 && static_cast<std::size_t>(segment.edgeId) < manager.graph().roadCount()) {
+            item["highway"] = manager.graph().edgeHighway(segment.edgeId);
+            item["maxSpeedKmh"] = manager.graph().edgeMaxSpeedKmh(segment.edgeId) > 0.0
+                ? json(manager.graph().edgeMaxSpeedKmh(segment.edgeId)) : json(nullptr);
+        }
         item["traffic"] = trafficLevelToString(segment.traffic);
         list.push_back(item);
     }
@@ -229,7 +243,16 @@ json traceToJson(const DispatchManager& manager, const DijkstraTrace& trace) {
         item["type"] = traceEventTypeToString(event.type);
         item["vertex"] = idOrNull(event.vertex);
         item["neighbour"] = idOrNull(event.neighbour);
+        const auto pointOrNull = [&graph](int index) -> json {
+            if (index < 0 || static_cast<std::size_t>(index) >= graph.vertexCount() || !graph.hasCoordinates(index)) return nullptr;
+            const GeoPoint& point = graph.coordinatesOf(index);
+            return json{{"latitude", point.latitude}, {"longitude", point.longitude}};
+        };
+        item["vertexPoint"] = pointOrNull(event.vertex);
+        item["neighbourPoint"] = pointOrNull(event.neighbour);
         item["roadId"] = event.edgeId >= 0 ? json(event.edgeId) : json(nullptr);
+        item["roadName"] = event.edgeId >= 0 && static_cast<std::size_t>(event.edgeId) < graph.roadCount()
+            ? json(graph.edgeRoadName(event.edgeId)) : json(nullptr);
         const bool isEdgeEvent = event.type == TraceEventType::Examine || event.type == TraceEventType::Relax ||
                                  event.type == TraceEventType::Reject;
         item["costBefore"] = isEdgeEvent ? costOrNull(event.costBefore) : json(nullptr);
@@ -289,6 +312,7 @@ json emergencyToJson(const DispatchManager& manager, const Emergency& emergency,
     item["locationId"] = emergency.locationId;
     item["locationName"] = locationRef(manager.graph(), emergency.locationId).at("name");
     item["description"] = emergency.description;
+    item["emergencyType"] = emergency.emergencyType;
     item["priority"] = priorityToString(emergency.priority);
     item["status"] = statusToString(emergency.status);
 
@@ -308,6 +332,12 @@ json emergencyToJson(const DispatchManager& manager, const Emergency& emergency,
         ? json(nullptr)
         : routeObject(manager, emergency.hospitalDistanceKm, emergency.hospitalRoute,
                       emergency.hospitalEtaMinutes);
+    item["hospitalFare"] = emergency.hospitalId.empty() ? json(nullptr) : json({
+        {"currency", "PKR"}, {"baseFare", emergency.hospitalFareBasePkr},
+        {"distanceCharge", emergency.hospitalFareDistancePkr},
+        {"timeCharge", emergency.hospitalFareTimePkr}, {"total", emergency.hospitalFareTotalPkr},
+        {"estimated", true}
+    });
     item["createdAt"] = emergency.createdAt;
     item["dispatchedAt"] = emergency.dispatchedAt > 0 ? json(emergency.dispatchedAt) : json(nullptr);
     item["tripStartedAt"] = emergency.tripStartedAt > 0 ? json(emergency.tripStartedAt) : json(nullptr);
@@ -532,6 +562,7 @@ void ApiServer::handleDashboard(const httplib::Request&, httplib::Response& resp
 void ApiServer::handleMap(const httplib::Request&, httplib::Response& response) {
     std::lock_guard<std::mutex> lock(mutex_);
     const DatasetInfo& dataset = app_.dataset();
+    const Graph& graph = app_.manager().graph();
 
     json locations = json::array();
     for (const LocationMeta& meta : dataset.locations) {
@@ -542,6 +573,11 @@ void ApiServer::handleMap(const httplib::Request&, httplib::Response& response) 
         item["latitude"] = meta.latitude.has_value() ? json(*meta.latitude) : json(nullptr);
         item["longitude"] = meta.longitude.has_value() ? json(*meta.longitude) : json(nullptr);
         item["verified"] = meta.verified;
+        item["roadLatitude"] = meta.roadLatitude.has_value() ? json(*meta.roadLatitude) : json(nullptr);
+        item["roadLongitude"] = meta.roadLongitude.has_value() ? json(*meta.roadLongitude) : json(nullptr);
+        item["snapDistanceMeters"] = meta.snapDistanceMeters.has_value() ? json(*meta.snapDistanceMeters) : json(nullptr);
+        item["matchedRoadName"] = meta.matchedRoadName;
+        item["matchedRoadClass"] = meta.matchedRoadClass;
         locations.push_back(item);
     }
     json roads = json::array();
@@ -560,8 +596,68 @@ void ApiServer::handleMap(const httplib::Request&, httplib::Response& response) 
     json body = json::object();
     body["allVerified"] = dataset.allVerified;
     body["dataNote"] = dataset.dataNote;
+    body["roadNetworkSource"] = dataset.roadNetworkSource;
+    body["roadNetworkAttribution"] = dataset.roadNetworkAttribution;
+    body["roadNetworkLicense"] = dataset.roadNetworkLicense;
+    body["roadNetworkJunctions"] = dataset.roadNetworkJunctions;
     body["locations"] = locations;
     body["roads"] = roads;
+
+    // Compact, coordinate-backed vector geometry for the embedded ResQ map.
+    // Every edge index is the same physical edge id used by C++ Dijkstra traces.
+    // This keeps route exploration, the selected path and the basemap on one graph.
+    json geometry = json::object();
+    json points = json::array();
+    points.get_ref<json::array_t&>().reserve(graph.vertexCount());
+    for (std::size_t vertex = 0; vertex < graph.vertexCount(); ++vertex) {
+        if (!graph.hasCoordinates(static_cast<int>(vertex))) {
+            points.push_back(nullptr);
+            continue;
+        }
+        const GeoPoint& point = graph.coordinatesOf(static_cast<int>(vertex));
+        points.push_back(json::array({point.latitude, point.longitude}));
+    }
+
+    std::unordered_map<std::string, int> roadNameIndex;
+    std::unordered_map<std::string, int> highwayIndex;
+    std::unordered_map<std::string, int> wayIndex;
+    std::vector<std::string> roadNames;
+    std::vector<std::string> highwayNames;
+    std::vector<std::string> wayIds;
+    json edges = json::array();
+    edges.get_ref<json::array_t&>().reserve(graph.roadCount());
+    for (std::size_t edge = 0; edge < graph.roadCount(); ++edge) {
+        const std::string& roadName = graph.edgeRoadName(static_cast<int>(edge));
+        const std::string& highway = graph.edgeHighway(static_cast<int>(edge));
+        const std::string& wayId = graph.edgeOsmWayId(static_cast<int>(edge));
+        auto [nameIt, nameInserted] = roadNameIndex.emplace(roadName, static_cast<int>(roadNames.size()));
+        if (nameInserted) roadNames.push_back(roadName);
+        auto [classIt, classInserted] = highwayIndex.emplace(highway, static_cast<int>(highwayNames.size()));
+        if (classInserted) highwayNames.push_back(highway);
+        auto [wayIt, wayInserted] = wayIndex.emplace(wayId, static_cast<int>(wayIds.size()));
+        if (wayInserted) wayIds.push_back(wayId);
+        edges.push_back(json::array({
+            graph.edgeEndA(static_cast<int>(edge)),
+            graph.edgeEndB(static_cast<int>(edge)),
+            static_cast<int>(edge),
+            nameIt->second,
+            classIt->second,
+            graph.edgeBidirectional(static_cast<int>(edge)),
+            graph.edgeDistanceKm(static_cast<int>(edge)),
+            wayIt->second
+        }));
+    }
+    geometry["points"] = std::move(points);
+    geometry["edges"] = std::move(edges);
+    geometry["roadNames"] = roadNames;
+    geometry["highways"] = highwayNames;
+    geometry["wayIds"] = wayIds;
+    geometry["source"] = dataset.roadNetworkSource;
+    geometry["attribution"] = dataset.roadNetworkAttribution;
+    geometry["license"] = dataset.roadNetworkLicense;
+    geometry["junctionCount"] = graph.vertexCount();
+    geometry["segmentCount"] = graph.roadCount();
+    body["roadGeometry"] = std::move(geometry);
     sendJson(response, 200, body);
 }
 
@@ -601,10 +697,20 @@ void ApiServer::handleHospitals(const httplib::Request& request, httplib::Respon
             item["locationId"] = option.locationId;
             item["locationName"] = locationRef(manager.graph(), option.locationId).at("name");
             item["reachable"] = option.reachable;
+            item["eligible"] = option.eligible;
+            item["specialties"] = option.specialties;
+            item["suitabilityReason"] = option.eligible ? json(nullptr) :
+                json("Does not support " + manager.findEmergency(emergencyId)->emergencyType + " emergencies");
             item["distanceKm"] = option.reachable ? json(roundKm(option.distanceKm)) : json(nullptr);
             item["estimatedMinutes"] =
                 option.reachable ? json(roundMinutes(option.estimatedMinutes)) : json(nullptr);
             item["route"] = routeLocations(manager.graph(), option.routeLocationIds);
+            item["fare"] = option.reachable && option.eligible ? json({
+                {"currency", "PKR"}, {"baseFare", option.fare.basePkr},
+                {"distanceCharge", option.fare.distancePkr},
+                {"timeCharge", option.fare.timePkr}, {"total", option.fare.totalPkr},
+                {"estimated", true}
+            }) : json(nullptr);
             list.push_back(item);
         }
     } else {
@@ -614,6 +720,7 @@ void ApiServer::handleHospitals(const httplib::Request& request, httplib::Respon
             item["name"] = hospital.name;
             item["locationId"] = hospital.locationId;
             item["locationName"] = locationRef(manager.graph(), hospital.locationId).at("name");
+            item["specialties"] = hospital.specialties;
             list.push_back(item);
         }
     }
@@ -760,9 +867,11 @@ void ApiServer::handleCreateEmergency(const httplib::Request& request, httplib::
     std::string locationId;
     std::string description;
     std::string priorityText;
+    std::string emergencyType = "General";
     if (!readIdField(body, "locationId", response, locationId)) return;
     if (!readRequiredString(body, "description", response, description)) return;
     if (!readRequiredString(body, "priority", response, priorityText)) return;
+    if (body.contains("emergencyType") && !readRequiredString(body, "emergencyType", response, emergencyType)) return;
 
     Priority priority = Priority::Low;
     if (!priorityFromString(priorityText, priority)) {
@@ -774,7 +883,7 @@ void ApiServer::handleCreateEmergency(const httplib::Request& request, httplib::
     DispatchManager& manager = app_.manager();
 
     Emergency created;
-    const OpResult result = manager.registerEmergency(locationId, description, priority, created);
+    const OpResult result = manager.registerEmergency(locationId, description, priority, created, emergencyType);
     if (!result.ok) {
         sendOpError(response, result);  // unknown location, bad description, ...
         return;
@@ -954,7 +1063,7 @@ void ApiServer::handleReset(const httplib::Request& request, httplib::Response& 
 
 namespace {
 
-json trafficRoadToJson(const DispatchManager& manager, const DatasetInfo& dataset, int edgeId) {
+json trafficRoadToJson(const DispatchManager& manager, int edgeId) {
     const Graph& graph = manager.graph();
     const std::string fromId = graph.idOf(graph.edgeEndA(edgeId));
     const std::string toId = graph.idOf(graph.edgeEndB(edgeId));
@@ -964,12 +1073,12 @@ json trafficRoadToJson(const DispatchManager& manager, const DatasetInfo& datase
     item["roadId"] = edgeId;
     item["from"] = locationRef(graph, fromId);
     item["to"] = locationRef(graph, toId);
-    // Distance, name and verification come from the data file (same order as the graph's roads).
-    const std::size_t position = static_cast<std::size_t>(edgeId);
-    const RoadMeta* meta = position < dataset.roads.size() ? &dataset.roads[position] : nullptr;
-    item["distanceKm"] = meta != nullptr ? json(meta->distanceKm) : json(nullptr);
-    item["roadName"] = meta != nullptr ? json(meta->roadName) : json("");
-    item["verified"] = meta != nullptr && meta->verified;
+    item["distanceKm"] = graph.edgeDistanceKm(edgeId);
+    item["roadName"] = graph.edgeRoadName(edgeId);
+    item["highway"] = graph.edgeHighway(edgeId);
+    item["maxSpeedKmh"] = graph.edgeMaxSpeedKmh(edgeId) > 0.0 ? json(graph.edgeMaxSpeedKmh(edgeId)) : json(nullptr);
+    item["bidirectional"] = graph.edgeBidirectional(edgeId);
+    item["verified"] = false;
     item["level"] = trafficLevelToString(level);
     item["multiplier"] = level == TrafficLevel::Blocked ? json(nullptr) : json(trafficMultiplier(level));
     return item;
@@ -993,8 +1102,13 @@ void ApiServer::handleGetTraffic(const httplib::Request&, httplib::Response& res
     std::lock_guard<std::mutex> lock(mutex_);
     const DispatchManager& manager = app_.manager();
     json roads = json::array();
+    const bool compactTrafficList = manager.graph().roadCount() > 2000;
     for (std::size_t edge = 0; edge < manager.graph().roadCount(); ++edge) {
-        roads.push_back(trafficRoadToJson(manager, app_.dataset(), static_cast<int>(edge)));
+        // On the OSM network, return only non-clear overrides. The summary still
+        // reports totals for every segment, avoiding a multi-megabyte response
+        // every time the browser refreshes its dashboard.
+        if (compactTrafficList && manager.trafficOnRoad(static_cast<int>(edge)) == TrafficLevel::Clear) continue;
+        roads.push_back(trafficRoadToJson(manager, static_cast<int>(edge)));
     }
     json levels = json::array();
     for (TrafficLevel level : {TrafficLevel::Clear, TrafficLevel::Moderate, TrafficLevel::Heavy, TrafficLevel::Blocked}) {
@@ -1006,6 +1120,7 @@ void ApiServer::handleGetTraffic(const httplib::Request&, httplib::Response& res
     json body = json::object();
     body["notice"] = kTrafficNotice;
     body["roads"] = roads;
+    body["roadsAreOverridesOnly"] = compactTrafficList;
     body["levels"] = levels;
     body["presets"] = json::array({"clear", "moderate", "heavy", "rush_hour"});
     body["summary"] = trafficSummaryToJson(manager);
@@ -1060,7 +1175,7 @@ void ApiServer::handleSetTraffic(const httplib::Request& request, httplib::Respo
         roadId = manager.graph().edgeIdBetween(manager.graph().indexOf(fromId), manager.graph().indexOf(toId));
     }
     json out = json::object();
-    out["road"] = trafficRoadToJson(manager, app_.dataset(), roadId);
+    out["road"] = trafficRoadToJson(manager, roadId);
     out["summary"] = trafficSummaryToJson(manager);
     out["notice"] = kTrafficNotice;
     sendJson(response, 200, out);

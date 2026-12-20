@@ -1,15 +1,15 @@
-// geo.js - pure rules about what may be drawn where (no DOM, unit-tested).
-
-// A location may appear on the real map ONLY if its coordinates are verified:
-// "verified" is true in the dataset AND latitude/longitude are real numbers in range.
+// geo.js - coordinate and display rules for the geographic dispatch map.
+// A coordinate can be drawn even when it is not field-verified; callers must
+// keep the unverified status visible rather than hiding a useful review point.
 export function isMappable(location) {
   return !!location &&
-    location.verified === true &&
     typeof location.latitude === 'number' && Number.isFinite(location.latitude) &&
     typeof location.longitude === 'number' && Number.isFinite(location.longitude) &&
     location.latitude >= -90 && location.latitude <= 90 &&
     location.longitude >= -180 && location.longitude <= 180;
 }
+
+export function isVerified(location) { return isMappable(location) && location.verified === true; }
 
 export function splitLocations(locations) {
   const mappable = [];
@@ -18,12 +18,12 @@ export function splitLocations(locations) {
   return { mappable, unmapped };
 }
 
-// A route can be drawn on the real map only if EVERY location on it has verified coordinates.
+// Kept for legacy callers. Geographic routing itself uses complete coordinate
+// arrays returned by the C++ backend, including the intermediate OSM junctions.
 export function routeDrawable(locationIds, byId) {
   return Array.isArray(locationIds) && locationIds.length > 0 && locationIds.every((id) => isMappable(byId.get(id)));
 }
 
-// baseId -> {available: [ambulance...], busy: [ambulance...]}  (positions are SIMULATED: always the base)
 export function groupAmbulancesByBase(ambulances) {
   const groups = new Map();
   for (const ambulance of ambulances || []) {
@@ -33,24 +33,15 @@ export function groupAmbulancesByBase(ambulances) {
   return groups;
 }
 
-// Emergencies that should be shown as pins (finished ones are not).
-export function emergencyPins(emergencies) {
-  return (emergencies || []).filter((e) => e.status !== 'Completed');
-}
+export function emergencyPins(emergencies) { return (emergencies || []).filter((e) => e.status !== 'Completed'); }
 
-// How each kind of route is drawn.
 export const ROUTE_STYLES = {
-  preview:   { color: '#f5b84b', dash: '9 8', name: 'Recommended route (preview)' },
-  ambulance: { color: '#22d3ee', dash: null,  name: 'Ambulance route to the incident' },
-  hospital:  { color: '#34d399', dash: null,  name: 'Route to the hospital' }
+  preview: { color: '#f5b84b', dash: '9 8', name: 'Recommended route (preview)' },
+  ambulance: { color: '#22d3ee', dash: null, name: 'Ambulance route to the incident' },
+  hospital: { color: '#34d399', dash: null, name: 'Route to the hospital' }
 };
-
 export const LOCATION_COLORS = { Hospital: '#16a085', AmbulanceBase: '#3b82f6', Landmark: '#8b5cf6', PickupArea: '#ef4444', Junction: '#64748b' };
-
-// Hospitals are destinations and ambulance bases are starting points: neither can be an emergency pickup.
 export const NON_PICKUP_TYPES = ['Hospital', 'AmbulanceBase'];
 export function pickupLocations(locations) { return (locations || []).filter((l) => !NON_PICKUP_TYPES.includes(l.type)); }
 export function locationColor(type) { return LOCATION_COLORS[type] || '#64748b'; }
-
-// "Hospital" -> "Hospital", "AmbulanceBase" -> "Ambulance base"
 export function typeLabel(type) { return String(type || 'Location').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^(.)(.*)$/, (m, a, b) => a + b.toLowerCase()); }

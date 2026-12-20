@@ -2,34 +2,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { validateEmergencyForm, PRIORITIES } from '../../frontend/js/validate.js';
+import { validateEmergencyForm, PRIORITIES, EMERGENCY_TYPES } from '../../frontend/js/validate.js';
 import { computeLayout } from '../../frontend/js/layout.js';
 import { api, ApiError } from '../../frontend/js/api.js';
+import { buildWayChains } from '../../frontend/js/mapview.js';
 
 // ---------------- validate.js ----------------
 const rules = { locationIds: ['N01', 'N02'], maxLength: 20 };
 
 test('validate: a correct form passes and is trimmed', () => {
-  const r = validateEmergencyForm({ locationId: ' N01 ', description: '  car crash  ', priority: 'High' }, rules);
+  const r = validateEmergencyForm({ locationId: ' N01 ', description: '  car crash  ', priority: 'High', emergencyType: 'General' }, rules);
   assert.equal(r.valid, true);
-  assert.deepEqual(r.clean, { locationId: 'N01', description: 'car crash', priority: 'High' });
+  assert.deepEqual(r.clean, { locationId: 'N01', description: 'car crash', priority: 'High', emergencyType: 'General' });
 });
 test('validate: every field is required', () => {
   const r = validateEmergencyForm({}, rules);
   assert.equal(r.valid, false);
-  assert.deepEqual(Object.keys(r.errors).sort(), ['description', 'locationId', 'priority']);
+  assert.deepEqual(Object.keys(r.errors).sort(), ['description', 'emergencyType', 'locationId', 'priority']);
 });
 test('validate: whitespace-only description is rejected', () => {
-  assert.ok(validateEmergencyForm({ locationId: 'N01', description: '    ', priority: 'Low' }, rules).errors.description);
+  assert.ok(validateEmergencyForm({ locationId: 'N01', description: '    ', priority: 'Low', emergencyType: 'General' }, rules).errors.description);
 });
 test('validate: description length limit comes from the rules (the server value)', () => {
-  assert.equal(validateEmergencyForm({ locationId: 'N01', description: 'x'.repeat(20), priority: 'Low' }, rules).valid, true);
-  assert.ok(validateEmergencyForm({ locationId: 'N01', description: 'x'.repeat(21), priority: 'Low' }, rules).errors.description);
+  assert.equal(validateEmergencyForm({ locationId: 'N01', description: 'x'.repeat(20), priority: 'Low', emergencyType: 'General' }, rules).valid, true);
+  assert.ok(validateEmergencyForm({ locationId: 'N01', description: 'x'.repeat(21), priority: 'Low', emergencyType: 'General' }, rules).errors.description);
 });
 test('validate: unknown location and invalid priority are rejected', () => {
-  const r = validateEmergencyForm({ locationId: 'ZZZ', description: 'ok', priority: 'urgent' }, rules);
+  const r = validateEmergencyForm({ locationId: 'ZZZ', description: 'ok', priority: 'urgent', emergencyType: 'Other' }, rules);
   assert.ok(r.errors.locationId); assert.ok(r.errors.priority);
   assert.deepEqual(PRIORITIES, ['High', 'Medium', 'Low']);
+  assert.deepEqual(EMERGENCY_TYPES, ['General', 'Cardiac', 'Respiratory']);
+  assert.ok(r.errors.emergencyType);
 });
 
 // ---------------- layout.js ----------------
@@ -69,6 +72,27 @@ test('layout: empty, single node and an isolated node work', () => {
   const withIsolated = computeLayout([{ id: 'A' }, { id: 'B' }, { id: 'LONE' }], [{ from: 'A', to: 'B', distanceKm: 2 }]);
   assert.equal(withIsolated.size, 3);
   for (const p of withIsolated.values()) assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y));
+});
+
+// ---------------- vector map road-name geometry ----------------
+test('mapview: contiguous OSM way segments are combined into a named-road label chain', () => {
+  const chains = buildWayChains([
+    [0, 1, 0, 0, 0, true, 0.12, 4],
+    [1, 2, 1, 0, 0, true, 0.18, 4],
+    [2, 3, 2, 0, 0, true, 0.21, 4]
+  ]);
+  assert.equal(chains.length, 1);
+  assert.deepEqual(chains[0].map((part) => part.vertex), [0, 1, 2, 3]);
+  assert.equal(chains[0].reduce((sum, part) => sum + part.distanceKm, 0), 0.51);
+});
+test('mapview: reverse-direction OSM segments still form one visual road chain', () => {
+  const chains = buildWayChains([
+    [1, 0, 0, 0, 0, false, 0.1, 7],
+    [2, 1, 1, 0, 0, false, 0.2, 7]
+  ]);
+  assert.equal(chains.length, 1);
+  assert.equal(chains[0].length, 3);
+  assert.deepEqual(new Set(chains[0].map((part) => part.vertex)), new Set([0, 1, 2]));
 });
 
 // ---------------- api.js (fetch is replaced by a recorder) ----------------
@@ -127,11 +151,13 @@ test('api: requests use the right method, URL and JSON body', async () => {
 });
 
 // ---------------- geo.js ----------------
-import { isMappable, splitLocations, routeDrawable, groupAmbulancesByBase, emergencyPins, typeLabel } from '../../frontend/js/geo.js';
+import { isMappable, isVerified, splitLocations, routeDrawable, groupAmbulancesByBase, emergencyPins, typeLabel } from '../../frontend/js/geo.js';
 
-test('geo: only verified locations with real in-range coordinates are mappable', () => {
+test('geo: any real in-range coordinate can be shown, while verification remains separate', () => {
   assert.equal(isMappable({ verified: true, latitude: 30.1, longitude: 67.0 }), true);
-  assert.equal(isMappable({ verified: false, latitude: 30.1, longitude: 67.0 }), false, 'unverified');
+  assert.equal(isMappable({ verified: false, latitude: 30.1, longitude: 67.0 }), true, 'unverified points remain visible with a warning');
+  assert.equal(isVerified({ verified: false, latitude: 30.1, longitude: 67.0 }), false);
+  assert.equal(isVerified({ verified: true, latitude: 30.1, longitude: 67.0 }), true);
   assert.equal(isMappable({ verified: true, latitude: null, longitude: null }), false, 'no coordinates');
   assert.equal(isMappable({ verified: true, latitude: 30.1 }), false, 'one coordinate only');
   assert.equal(isMappable({ verified: true, latitude: '30.1', longitude: '67' }), false, 'text, not numbers');
@@ -139,15 +165,17 @@ test('geo: only verified locations with real in-range coordinates are mappable',
   assert.equal(isMappable({ verified: true, latitude: NaN, longitude: 67 }), false);
   assert.equal(isMappable(null), false);
 });
-test('geo: the placeholder dataset has NO mappable location (nothing is invented)', () => {
+test('geo: all supplied ResQ anchor coordinates are displayed but remain unverified', () => {
   const { mappable, unmapped } = splitLocations(map.locations);
-  assert.equal(mappable.length, 0);
-  assert.equal(unmapped.length, map.locations.length);
+  assert.equal(mappable.length, map.locations.length);
+  assert.equal(unmapped.length, 0);
+  assert.ok(mappable.every((location) => location.verified === false));
 });
-test('geo: a route is drawable only when every location on it is mappable', () => {
-  const byId = new Map([['A', { verified: true, latitude: 1, longitude: 1 }], ['B', { verified: true, latitude: 2, longitude: 2 }], ['C', { verified: false, latitude: 3, longitude: 3 }]]);
+test('geo: route coordinates are drawable when present, even if not field-verified', () => {
+  const byId = new Map([['A', { verified: true, latitude: 1, longitude: 1 }], ['B', { verified: true, latitude: 2, longitude: 2 }], ['C', { verified: false, latitude: 3, longitude: 3 }], ['D', { verified: false, latitude: null, longitude: null }]]);
   assert.equal(routeDrawable(['A', 'B'], byId), true);
-  assert.equal(routeDrawable(['A', 'B', 'C'], byId), false);
+  assert.equal(routeDrawable(['A', 'B', 'C'], byId), true);
+  assert.equal(routeDrawable(['A', 'B', 'D'], byId), false);
   assert.equal(routeDrawable(['A', 'ZZ'], byId), false);
   assert.equal(routeDrawable([], byId), false);
 });

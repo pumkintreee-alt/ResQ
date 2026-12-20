@@ -47,6 +47,7 @@ struct Emergency {
     std::string id;           // e.g. "EM-0007", derived from the sequence
     std::string locationId;   // identifier of a graph vertex (the incident site)
     std::string description;  // brief, fictional description
+    std::string emergencyType = "General"; // category used for hospital suitability filtering
     Priority priority = Priority::Low;
     EmergencyStatus status = EmergencyStatus::Pending;
 
@@ -68,6 +69,10 @@ struct Emergency {
     long long completedAt = 0;         // status became Completed
     double ambulanceEtaMinutes = 0.0;  // ambulance base -> incident
     double hospitalEtaMinutes = 0.0;   // incident -> hospital
+    double hospitalFareBasePkr = 0.0;
+    double hospitalFareDistancePkr = 0.0;
+    double hospitalFareTimePkr = 0.0;
+    double hospitalFareTotalPkr = 0.0;
 
     // Simulation-clock reading (in simulated minutes) when the trip started. The trip's elapsed
     // time is  simulationMinutes() - tripStartSimMinutes,  so pausing or changing the speed

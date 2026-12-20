@@ -17,7 +17,7 @@ export default {
     const pickupHost = h('div', { class: 'card-body stack-sm', 'data-testid': 'pickup-list' });
 
     root.append(h('div', { class: 'stack' },
-      h('div', { class: 'banner info' }, icon('info'), h('div', null, h('strong', null, 'Locations only'), h('span', null, 'ResQ shows where each hospital is on the road network. It has no information about beds, specialties or whether a hospital is suitable for a patient.'))),
+      h('div', { class: 'banner info' }, icon('info'), h('div', null, h('strong', null, 'Hospital capabilities'), h('span', null, 'ResQ filters destinations using the emergency category and the specialties recorded for each hospital. It does not track live bed capacity.'))),
       h('section', { class: 'card' }, h('div', { class: 'card-body stack-sm' },
         h('div', { class: 'field', style: 'max-width:520px' }, h('label', { for: 'h-emergency' }, 'Show road distances from an emergency'), picker), hint)),
       grid,
@@ -47,12 +47,14 @@ export default {
       fillPicker();
       const hospitals = store.state.hospitals;
       if (!hospitals) { replaceChildren(grid, skeleton(3, 80)); return; }
+      const noSuitable = emergencyId && distances && !distances.some((d) => d.eligible && d.reachable);
       replaceChildren(hint, loading ? h('span', { class: 'hint' }, 'Calculating road distances on the server…')
         : distanceError ? errorState(distanceError.message, loadDistances)
-        : emergencyId && distances ? h('span', { class: 'hint' }, `Distances are road distances from ${emergencyId}, calculated by the C++ server. ETAs are simulated estimates.`) : h('span', { class: 'hint' }, 'Pick an emergency to compare road distances to each hospital.'));
+        : noSuitable ? banner('warn', 'No suitable hospital found', 'No reachable hospital in the current dataset supports this emergency category.')
+        : emergencyId && distances ? h('span', { class: 'hint' }, 'Eligible hospitals are filtered by the emergency type. Routes and fare estimates are calculated by the C++ server from the emergency pickup.') : h('span', { class: 'hint' }, 'Pick an emergency to compare road distances to each hospital.'));
       if (!hospitals.length) { replaceChildren(grid, emptyState('hospital', 'No hospitals defined', 'Hospitals are read from data/hospitals.json.')); return; }
       const byId = new Map((distances || []).map((d) => [d.id, d]));
-      const nearest = (distances || []).find((d) => d.reachable);
+      const nearest = (distances || []).find((d) => d.reachable && d.eligible);
       // when distances are known, use the server's order (nearest first)
       const ordered = distances ? distances.map((d) => hospitals.find((x) => x.id === d.id)).filter(Boolean) : hospitals;
       replaceChildren(grid, ordered.map((hospital) => {
@@ -60,9 +62,12 @@ export default {
         return h('article', { class: 'card card-pad stack-sm', 'data-testid': 'hospital-card', dataset: { id: hospital.id } },
           h('div', { class: 'row between' }, h('div', { class: 'row' }, icon('hospital', 'lg'), h('strong', null, hospital.name)), h('span', { class: 'chip mono' }, hospital.id)),
           h('div', { class: 'muted row' }, icon('pin'), hospital.locationName),
-          d ? (d.reachable
-            ? h('div', { class: 'stack-sm' }, h('div', { class: 'row' }, h('span', { class: 'chip', 'data-testid': 'hospital-km' }, formatKm(d.distanceKm)), h('span', { class: 'chip' }, `${formatMinutes(d.estimatedMinutes)} (simulated, with traffic)`), nearest && nearest.id === d.id ? h('span', { class: 'chip', style: 'color:var(--ok)' }, 'Lowest ETA') : null), routeSteps(d.route))
-            : h('span', { class: 'chip', 'data-testid': 'hospital-unreachable' }, 'No road route from this emergency')) : null);
+          h('div', { class: 'row wrap' }, (hospital.specialties || []).map((specialty) => h('span', { class: 'chip' }, specialty))),
+          d ? (!d.eligible
+            ? h('span', { class: 'chip', 'data-testid': 'hospital-unsuitable' }, d.suitabilityReason || 'Not suitable for this emergency')
+            : d.reachable
+              ? h('div', { class: 'stack-sm' }, h('div', { class: 'row wrap' }, h('span', { class: 'chip', 'data-testid': 'hospital-km' }, formatKm(d.distanceKm)), h('span', { class: 'chip' }, `${formatMinutes(d.estimatedMinutes)} estimated`), h('span', { class: 'chip' }, `PKR ${Math.round(d.fare?.total || 0)}`), nearest && nearest.id === d.id ? h('span', { class: 'chip', style: 'color:var(--ok)' }, 'Lowest ETA') : null), routeSteps(d.route))
+              : h('span', { class: 'chip', 'data-testid': 'hospital-unreachable' }, 'No road route from this emergency')) : null);
       }));
     }
     function renderPickups() {

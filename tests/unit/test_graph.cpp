@@ -55,6 +55,40 @@ void addRoadStoresTheRoadInBothDirections() {
     CHECK_EQ(graph.roadsFrom(a)[0].roadName, std::string("Test Road"));
 }
 
+
+void directedRoadsRespectOneWayAndKeepCoordinates() {
+    Graph graph;
+    CHECK(graph.addVertex("A", "A", 30.1, 67.1).ok);
+    CHECK(graph.addVertex("B", "B", 30.2, 67.2).ok);
+    CHECK(graph.addDirectedRoad("A", "B", 1.25, "One Way", "primary", 50.0, false).ok);
+    const int a = graph.indexOf("A");
+    const int b = graph.indexOf("B");
+    CHECK_EQ(graph.roadCount(), static_cast<std::size_t>(1));
+    CHECK_EQ(graph.roadsFrom(a).size(), static_cast<std::size_t>(1));
+    CHECK(graph.roadsFrom(b).empty());
+    CHECK_EQ(graph.edgeIdBetween(a, b), 0);
+    CHECK_EQ(graph.edgeIdBetween(b, a), -1);
+    CHECK(!graph.edgeBidirectional(0));
+    CHECK_EQ(graph.edgeHighway(0), std::string("primary"));
+    CHECK_EQ(graph.edgeMaxSpeedKmh(0), 50.0);
+    CHECK(graph.hasCoordinates(a));
+    CHECK_EQ(graph.coordinatesOf(a).latitude, 30.1);
+    CHECK(!graph.hasCoordinates(99));
+    CHECK(graph.isConnected()); // physical topology is connected; travel remains one-way.
+    CHECK(graph.reachableFrom(a)[static_cast<std::size_t>(b)]);
+    CHECK(!graph.reachableFrom(b)[static_cast<std::size_t>(a)]);
+}
+
+
+void osmWayIdIsRetainedForMapLabels() {
+    Graph graph;
+    CHECK(graph.addVertex("A", "A", 30.1, 67.1).ok);
+    CHECK(graph.addVertex("B", "B", 30.2, 67.2).ok);
+    CHECK(graph.addDirectedRoad("A", "B", 1.25, "Jinnah Road", "primary", 50.0,
+                                false, true, "osmway:12345").ok);
+    CHECK_EQ(graph.edgeOsmWayId(0), std::string("osmway:12345"));
+}
+
 void addRoadRejectsUnknownLocations() {
     Graph graph;
     CHECK(graph.addVertex("A", "A").ok);
@@ -157,6 +191,8 @@ void runGraphTests() {
     RUN_TEST(addVertexStoresIdAndName);
     RUN_TEST(addVertexRejectsEmptyAndDuplicateValues);
     RUN_TEST(addRoadStoresTheRoadInBothDirections);
+    RUN_TEST(directedRoadsRespectOneWayAndKeepCoordinates);
+    RUN_TEST(osmWayIdIsRetainedForMapLabels);
     RUN_TEST(addRoadRejectsUnknownLocations);
     RUN_TEST(addRoadRejectsSelfLoops);
     RUN_TEST(addRoadRejectsInvalidDistances);

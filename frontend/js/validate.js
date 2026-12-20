@@ -2,8 +2,9 @@
 // this only gives instant feedback and avoids pointless requests.
 
 export const PRIORITIES = ['High', 'Medium', 'Low'];
+export const EMERGENCY_TYPES = ['General', 'Cardiac', 'Respiratory'];
 
-// values: {locationId, description, priority}
+// values: {locationId, description, priority, emergencyType}
 // rules:  {locationIds: string[] | undefined, maxLength: number | undefined}
 export function validateEmergencyForm(values, rules = {}) {
   const errors = {};
@@ -26,9 +27,14 @@ export function validateEmergencyForm(values, rules = {}) {
     errors.priority = 'Select a priority level.';
   }
 
+  const allowedTypes = Array.isArray(rules.emergencyTypes) ? rules.emergencyTypes : EMERGENCY_TYPES;
+  if (!allowedTypes.includes(values.emergencyType)) {
+    errors.emergencyType = 'Select an emergency type.';
+  }
+
   return {
     valid: Object.keys(errors).length === 0,
     errors,
-    clean: { locationId, description, priority: values.priority }
+    clean: { locationId, description, priority: values.priority, emergencyType: values.emergencyType }
   };
 }

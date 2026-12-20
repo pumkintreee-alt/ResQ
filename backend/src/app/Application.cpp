@@ -26,7 +26,8 @@ OpResult Application::initialize(const std::string& dataDir, const std::string& 
     }
 
     status = manager_.initialize(std::move(data.graph), std::move(data.ambulances),
-                                 std::move(data.hospitals), data.assumedSpeedKmh);
+                                 std::move(data.hospitals), data.assumedSpeedKmh,
+                                 kDefaultMaxDescriptionLength, data.farePolicy);
     if (!status.ok) {
         return status;
     }

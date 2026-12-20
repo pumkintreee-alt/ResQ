@@ -32,6 +32,7 @@ json emergencyToJson(const Emergency& emergency) {
     item["sequence"] = emergency.sequence;
     item["locationId"] = emergency.locationId;
     item["description"] = emergency.description;
+    item["emergencyType"] = emergency.emergencyType;
     item["priority"] = priorityToString(emergency.priority);
     item["status"] = statusToString(emergency.status);
     item["assignedAmbulanceId"] = emergency.assignedAmbulanceId;
@@ -46,6 +47,10 @@ json emergencyToJson(const Emergency& emergency) {
     item["completedAt"] = emergency.completedAt;
     item["ambulanceEtaMinutes"] = emergency.ambulanceEtaMinutes;
     item["hospitalEtaMinutes"] = emergency.hospitalEtaMinutes;
+    item["hospitalFareBasePkr"] = emergency.hospitalFareBasePkr;
+    item["hospitalFareDistancePkr"] = emergency.hospitalFareDistancePkr;
+    item["hospitalFareTimePkr"] = emergency.hospitalFareTimePkr;
+    item["hospitalFareTotalPkr"] = emergency.hospitalFareTotalPkr;
     item["tripStartSimMinutes"] = emergency.tripStartSimMinutes;
     item["ambulanceLegMinutes"] = emergency.ambulanceLegMinutes;
     item["hospitalLegMinutes"] = emergency.hospitalLegMinutes;
@@ -118,7 +123,12 @@ bool emergencyFromJson(const json& item, Emergency& out) {
         !readTextArray(item, "hospitalRoute", out.hospitalRoute)) {
         return false;
     }
-    if (!readOptionalTime(item, "createdAt", out.createdAt) ||
+    if (item.contains("emergencyType") && !readText(item, "emergencyType", out.emergencyType)) return false;
+    if (!readOptionalNumber(item, "hospitalFareBasePkr", out.hospitalFareBasePkr) ||
+        !readOptionalNumber(item, "hospitalFareDistancePkr", out.hospitalFareDistancePkr) ||
+        !readOptionalNumber(item, "hospitalFareTimePkr", out.hospitalFareTimePkr) ||
+        !readOptionalNumber(item, "hospitalFareTotalPkr", out.hospitalFareTotalPkr) ||
+        !readOptionalTime(item, "createdAt", out.createdAt) ||
         !readOptionalTime(item, "dispatchedAt", out.dispatchedAt) ||
         !readOptionalTime(item, "tripStartedAt", out.tripStartedAt) ||
         !readOptionalTime(item, "completedAt", out.completedAt) ||
@@ -166,7 +176,7 @@ StateStore::LoadResult StateStore::load() const {
     if (root.is_discarded() || !root.is_object()) return corrupt("the state file is not valid JSON");
 
     if (!root.contains("schemaVersion") || !root.at("schemaVersion").is_number_integer() ||
-        (root.at("schemaVersion").get<int>() != 1 && root.at("schemaVersion").get<int>() != kStateSchemaVersion)) {
+        (root.at("schemaVersion").get<int>() < 1 || root.at("schemaVersion").get<int>() > kStateSchemaVersion)) {
         return corrupt("the state file has an unsupported schema version");
     }
     if (!root.contains("nextSequence") || !root.at("nextSequence").is_number_integer()) {

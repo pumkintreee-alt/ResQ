@@ -146,10 +146,15 @@ export async function runOnce(button, fn) {
 }
 
 export function routeSteps(route, nameOf) {
+  // Show the named places only; the many unnamed road junctions in between are counted, not listed.
   const wrap = h('div', { class: 'route-steps' });
-  (route || []).forEach((stop, i) => {
-    if (i > 0) wrap.append(h('span', { class: 'sep' }, '›'));
+  const isJunction = (stop) => /^osm:/i.test(stop.id || '') || /road junction/i.test(stop.name || '');
+  let skipped = 0, first = true;
+  (route || []).forEach((stop) => {
+    if (isJunction(stop)) { skipped += 1; return; }
+    if (!first) wrap.append(h('span', { class: 'sep' }, '›'));
     wrap.append(h('span', { class: 'chip', title: stop.name || stop.id }, nameOf ? nameOf(stop) : (stop.name || stop.id)));
+    first = false; skipped = 0;
   });
   return wrap;
 }

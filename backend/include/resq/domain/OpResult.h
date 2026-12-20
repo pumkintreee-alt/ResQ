@@ -41,6 +41,7 @@ inline constexpr const char* kAmbulanceBusy = "AMBULANCE_BUSY";
 inline constexpr const char* kAmbulanceUnreachable = "AMBULANCE_UNREACHABLE";
 inline constexpr const char* kHospitalUnreachable = "HOSPITAL_UNREACHABLE";
 inline constexpr const char* kHospitalRequired = "HOSPITAL_REQUIRED";
+inline constexpr const char* kHospitalUnsuitable = "HOSPITAL_UNSUITABLE";
 // Stored data is inconsistent / could not be saved
 inline constexpr const char* kInconsistentData = "INCONSISTENT_DATA";
 inline constexpr const char* kPersistenceFailed = "PERSISTENCE_FAILED";

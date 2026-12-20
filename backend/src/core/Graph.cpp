@@ -22,12 +22,55 @@ OpResult Graph::addVertex(const std::string& id, const std::string& name) {
     ids_.push_back(id);
     names_.push_back(name);
     adjacency_.emplace_back();  // a new, empty list of roads
+    coordinates_.emplace_back();
     indexById_[id] = newIndex;
     return OpResult::success();
 }
 
+OpResult Graph::addVertex(const std::string& id, const std::string& name,
+                          double latitude, double longitude) {
+    if (!std::isfinite(latitude) || latitude < -90.0 || latitude > 90.0 ||
+        !std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0) {
+        return OpResult::failure(errors::kInvalidField, "Location coordinates are out of range.");
+    }
+    OpResult result = addVertex(id, name);
+    if (!result.ok) return result;
+    coordinates_.back() = GeoPoint{latitude, longitude, true};
+    return OpResult::success();
+}
+
+OpResult Graph::setCoordinates(const std::string& id, double latitude, double longitude) {
+    const int index = indexOf(id);
+    if (index < 0) {
+        return OpResult::failure(errors::kUnknownLocation, "Unknown location id '" + id + "'.");
+    }
+    if (!std::isfinite(latitude) || latitude < -90.0 || latitude > 90.0 ||
+        !std::isfinite(longitude) || longitude < -180.0 || longitude > 180.0) {
+        return OpResult::failure(errors::kInvalidField, "Location coordinates are out of range.");
+    }
+    coordinates_[static_cast<std::size_t>(index)] = GeoPoint{latitude, longitude, true};
+    return OpResult::success();
+}
+
+bool Graph::hasCoordinates(int index) const {
+    return index >= 0 && static_cast<std::size_t>(index) < coordinates_.size() &&
+           coordinates_[static_cast<std::size_t>(index)].valid;
+}
+
+const GeoPoint& Graph::coordinatesOf(int index) const {
+    return coordinates_.at(static_cast<std::size_t>(index));
+}
+
 OpResult Graph::addRoad(const std::string& idA, const std::string& idB,
                         double distanceKm, const std::string& roadName) {
+    return addDirectedRoad(idA, idB, distanceKm, roadName, "", 0.0, true, false);
+}
+
+OpResult Graph::addDirectedRoad(const std::string& idA, const std::string& idB,
+                                double distanceKm, const std::string& roadName,
+                                const std::string& highway, double maxSpeedKmh,
+                                bool bidirectional, bool allowParallel,
+                                const std::string& osmWayId) {
     const int a = indexOf(idA);
     const int b = indexOf(idB);
     if (a < 0) {
@@ -37,27 +80,46 @@ OpResult Graph::addRoad(const std::string& idA, const std::string& idB,
         return OpResult::failure(errors::kUnknownLocation, "Unknown location id '" + idB + "'.");
     }
     if (a == b) {
-        return OpResult::failure(errors::kInvalidRoad,
-                                 "A road must connect two different locations.");
+        return OpResult::failure(errors::kInvalidRoad, "A road must connect two different locations.");
     }
-    // NaN compares false with everything, so "distance <= 0" alone would let
-    // NaN through. std::isfinite rejects NaN and +/- infinity as well.
     if (!std::isfinite(distanceKm) || distanceKm <= 0.0) {
         return OpResult::failure(errors::kInvalidDistance,
                                  "Road distance must be a positive number of kilometres.");
     }
-    for (const Road& existing : adjacency_[static_cast<std::size_t>(a)]) {
-        if (existing.to == b) {
-            return OpResult::failure(errors::kDuplicateRoad,
-                                     "A road between '" + idA + "' and '" + idB + "' already exists.");
+    if (!std::isfinite(maxSpeedKmh) || maxSpeedKmh < 0.0) {
+        return OpResult::failure(errors::kInvalidField, "Road maxspeed must be zero (unknown) or positive.");
+    }
+    if (!allowParallel) {
+        for (const Road& existing : adjacency_[static_cast<std::size_t>(a)]) {
+            if (existing.to == b) {
+                return OpResult::failure(errors::kDuplicateRoad,
+                    "A road from '" + idA + "' to '" + idB + "' already exists.");
+            }
+        }
+        if (bidirectional) {
+            for (const Road& existing : adjacency_[static_cast<std::size_t>(b)]) {
+                if (existing.to == a) {
+                    return OpResult::failure(errors::kDuplicateRoad,
+                        "A road between '" + idA + "' and '" + idB + "' already exists.");
+                }
+            }
         }
     }
 
-    // Undirected road = one entry in each vertex's list.
     const int edgeId = static_cast<int>(roadCount_);
-    adjacency_[static_cast<std::size_t>(a)].push_back(Road{b, distanceKm, roadName, edgeId});
-    adjacency_[static_cast<std::size_t>(b)].push_back(Road{a, distanceKm, roadName, edgeId});
+    adjacency_[static_cast<std::size_t>(a)].push_back(
+        Road{b, distanceKm, roadName, edgeId, highway, maxSpeedKmh});
+    if (bidirectional) {
+        adjacency_[static_cast<std::size_t>(b)].push_back(
+            Road{a, distanceKm, roadName, edgeId, highway, maxSpeedKmh});
+    }
     edgeEnds_.emplace_back(a, b);
+    edgeDistances_.push_back(distanceKm);
+    edgeRoadNames_.push_back(roadName);
+    edgeHighways_.push_back(highway);
+    edgeOsmWayIds_.push_back(osmWayId);
+    edgeMaxSpeeds_.push_back(maxSpeedKmh);
+    edgeBidirectional_.push_back(bidirectional);
     ++roadCount_;
     return OpResult::success();
 }
@@ -88,6 +150,12 @@ const std::vector<Road>& Graph::roadsFrom(int index) const {
 
 int Graph::edgeEndA(int edgeId) const { return edgeEnds_.at(static_cast<std::size_t>(edgeId)).first; }
 int Graph::edgeEndB(int edgeId) const { return edgeEnds_.at(static_cast<std::size_t>(edgeId)).second; }
+double Graph::edgeDistanceKm(int edgeId) const { return edgeDistances_.at(static_cast<std::size_t>(edgeId)); }
+const std::string& Graph::edgeRoadName(int edgeId) const { return edgeRoadNames_.at(static_cast<std::size_t>(edgeId)); }
+const std::string& Graph::edgeHighway(int edgeId) const { return edgeHighways_.at(static_cast<std::size_t>(edgeId)); }
+const std::string& Graph::edgeOsmWayId(int edgeId) const { return edgeOsmWayIds_.at(static_cast<std::size_t>(edgeId)); }
+double Graph::edgeMaxSpeedKmh(int edgeId) const { return edgeMaxSpeeds_.at(static_cast<std::size_t>(edgeId)); }
+bool Graph::edgeBidirectional(int edgeId) const { return edgeBidirectional_.at(static_cast<std::size_t>(edgeId)); }
 
 int Graph::edgeIdBetween(int indexA, int indexB) const {
     if (indexA < 0 || static_cast<std::size_t>(indexA) >= ids_.size()) {
@@ -101,9 +169,8 @@ int Graph::edgeIdBetween(int indexA, int indexB) const {
     return -1;
 }
 
-// Breadth-first search: visit the source, then everything one road away, then
-// two roads away, ... using a FIFO queue. Every vertex is queued at most once
-// and every road is looked at twice (once from each end): O(V + E).
+// Breadth-first search follows permitted road directions only. Every vertex is
+// queued at most once and every directed adjacency is considered once: O(V + E).
 std::vector<bool> Graph::reachableFrom(int source) const {
     std::vector<bool> visited(ids_.size(), false);
     if (source < 0 || static_cast<std::size_t>(source) >= ids_.size()) {
@@ -128,15 +195,27 @@ std::vector<bool> Graph::reachableFrom(int source) const {
 }
 
 bool Graph::isConnected() const {
-    if (ids_.empty()) {
-        return true;  // nothing to disconnect
+    if (ids_.empty()) return true;
+    std::vector<std::vector<int>> undirected(ids_.size());
+    for (const auto& ends : edgeEnds_) {
+        undirected[static_cast<std::size_t>(ends.first)].push_back(ends.second);
+        undirected[static_cast<std::size_t>(ends.second)].push_back(ends.first);
     }
-    const std::vector<bool> visited = reachableFrom(0);
-    for (bool reached : visited) {
-        if (!reached) {
-            return false;
+    std::vector<bool> visited(ids_.size(), false);
+    std::queue<int> pending;
+    visited[0] = true;
+    pending.push(0);
+    while (!pending.empty()) {
+        const int current = pending.front();
+        pending.pop();
+        for (int next : undirected[static_cast<std::size_t>(current)]) {
+            if (!visited[static_cast<std::size_t>(next)]) {
+                visited[static_cast<std::size_t>(next)] = true;
+                pending.push(next);
+            }
         }
     }
+    for (bool reached : visited) if (!reached) return false;
     return true;
 }
 

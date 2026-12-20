@@ -56,7 +56,7 @@ bool isActive(EmergencyStatus status) {
 
 OpResult DispatchManager::initialize(Graph graph, std::vector<Ambulance> ambulances,
                                      std::vector<Hospital> hospitals, double assumedSpeedKmh,
-                                     std::size_t maxDescriptionLength) {
+                                     std::size_t maxDescriptionLength, FarePolicy farePolicy) {
     if (!std::isfinite(assumedSpeedKmh) || assumedSpeedKmh <= 0.0) {
         return OpResult::failure(errors::kInvalidField,
                                  "The assumed average speed must be a positive number.");
@@ -64,6 +64,12 @@ OpResult DispatchManager::initialize(Graph graph, std::vector<Ambulance> ambulan
     if (maxDescriptionLength == 0) {
         return OpResult::failure(errors::kInvalidField,
                                  "The maximum description length must be at least 1.");
+    }
+    if (!std::isfinite(farePolicy.baseFarePkr) || farePolicy.baseFarePkr < 0.0 ||
+        !std::isfinite(farePolicy.perKmPkr) || farePolicy.perKmPkr < 0.0 ||
+        !std::isfinite(farePolicy.perMinutePkr) || farePolicy.perMinutePkr < 0.0) {
+        return OpResult::failure(errors::kInvalidField,
+                                 "Fare policy values must be finite and non-negative.");
     }
 
     std::unordered_set<std::string> seenAmbulanceIds;
@@ -104,6 +110,7 @@ OpResult DispatchManager::initialize(Graph graph, std::vector<Ambulance> ambulan
     hospitals_ = std::move(hospitals);
     assumedSpeedKmh_ = assumedSpeedKmh;
     maxDescriptionLength_ = maxDescriptionLength;
+    farePolicy_ = farePolicy;
     nonPickupLocations_.clear();
     timeScale_ = kDefaultTimeScale;
     if (!clock_) {
@@ -154,7 +161,7 @@ void DispatchManager::resetState() {
 
 OpResult DispatchManager::registerEmergency(const std::string& locationId,
                                             const std::string& description, Priority priority,
-                                            Emergency& created) {
+                                            Emergency& created, const std::string& emergencyType) {
     if (!graph_.hasVertex(locationId)) {
         return OpResult::failure(errors::kUnknownLocation,
                                  "Unknown location id '" + locationId + "'.");
@@ -166,6 +173,11 @@ OpResult DispatchManager::registerEmergency(const std::string& locationId,
     }
     if (!isValidPriority(priority)) {
         return OpResult::failure(errors::kInvalidPriority, "Priority must be High, Medium or Low.");
+    }
+    const std::string cleanType = trim(emergencyType);
+    if (cleanType != "General" && cleanType != "Cardiac" && cleanType != "Respiratory") {
+        return OpResult::failure(errors::kInvalidField,
+                                 "Emergency type must be General, Cardiac or Respiratory.");
     }
     const std::string cleanDescription = trim(description);
     if (cleanDescription.empty()) {
@@ -181,6 +193,7 @@ OpResult DispatchManager::registerEmergency(const std::string& locationId,
     request.locationId = locationId;
     request.description = cleanDescription;
     request.priority = priority;
+    request.emergencyType = cleanType;
     request.createdAt = now();
 
     // The custom heap stamps the sequence number and id and keeps the order.
@@ -465,20 +478,28 @@ OpResult DispatchManager::hospitalOptions(const std::string& emergencyId,
         option.hospitalId = hospital.id;
         option.name = hospital.name;
         option.locationId = hospital.locationId;
+        option.specialties = hospital.specialties;
+        option.eligible = hospitalSupports(hospital, emergency->emergencyType);
 
-        const PathResult path = findPath(graph_, incidentIndex, graph_.indexOf(hospital.locationId),
-                                         &traffic_, nullptr);
-        if (path.reachable) {
-            option.reachable = true;
-            option.distanceKm = path.distanceKm;
-            option.estimatedMinutes = etaFromCost(path.costKm);
-            option.routeLocationIds = locationIdsOf(path.path);
+        // Filter by medical suitability BEFORE running Dijkstra. An unsuitable
+        // hospital is never ranked or recommended for this emergency.
+        if (option.eligible) {
+            const PathResult path = findPath(graph_, incidentIndex, graph_.indexOf(hospital.locationId),
+                                             &traffic_, nullptr);
+            if (path.reachable) {
+                option.reachable = true;
+                option.distanceKm = path.distanceKm;
+                option.estimatedMinutes = etaFromCost(path.costKm);
+                option.routeLocationIds = locationIdsOf(path.path);
+                option.fare = calculateFare(option.distanceKm, option.estimatedMinutes);
+            }
         }
         out.push_back(option);
     }
 
     // Reachable hospitals first (nearest first), unreachable ones last.
     std::sort(out.begin(), out.end(), [](const HospitalOption& left, const HospitalOption& right) {
+        if (left.eligible != right.eligible) return left.eligible;
         if (left.reachable != right.reachable) {
             return left.reachable;
         }
@@ -516,6 +537,11 @@ OpResult DispatchManager::selectHospital(const std::string& emergencyId,
         return OpResult::failure(errors::kHospitalNotFound,
                                  "Hospital '" + hospitalId + "' does not exist.");
     }
+    if (!hospitalSupports(*hospital, emergency->emergencyType)) {
+        return OpResult::failure(errors::kHospitalUnsuitable,
+                                 "Hospital '" + hospitalId + "' does not support " +
+                                     emergency->emergencyType + " emergencies.");
+    }
 
     const PathResult path = findPath(graph_, graph_.indexOf(emergency->locationId),
                                      graph_.indexOf(hospital->locationId), &traffic_, nullptr);
@@ -531,6 +557,11 @@ OpResult DispatchManager::selectHospital(const std::string& emergencyId,
     record.hospitalRoute = locationIdsOf(path.path);
     record.hospitalEtaMinutes = etaFromCost(path.costKm);
     record.hospitalLegMinutes = legMinutesOf(path);
+    const FareBreakdown fare = calculateFare(path.distanceKm, record.hospitalEtaMinutes);
+    record.hospitalFareBasePkr = fare.basePkr;
+    record.hospitalFareDistancePkr = fare.distancePkr;
+    record.hospitalFareTimePkr = fare.timePkr;
+    record.hospitalFareTotalPkr = fare.totalPkr;
     updated = record;
     return OpResult::success();
 }
@@ -559,6 +590,14 @@ OpResult DispatchManager::updateStatus(const std::string& emergencyId, Emergency
             if (emergency->hospitalId.empty()) {
                 return OpResult::failure(errors::kHospitalRequired,
                                          "Select a destination hospital before starting the trip.");
+            }
+            {
+                const Hospital* destination = findHospital(emergency->hospitalId);
+                if (destination == nullptr || !hospitalSupports(*destination, emergency->emergencyType)) {
+                    return OpResult::failure(errors::kHospitalUnsuitable,
+                                             "The selected destination does not support " +
+                                                 emergency->emergencyType + " emergencies. Select a suitable hospital.");
+                }
             }
             break;
 
@@ -882,6 +921,28 @@ OpResult DispatchManager::applyTrafficPreset(const std::string& presetName) {
                                                     TrafficLevel::Clear, TrafficLevel::Moderate};
             traffic_[edge] = pattern[edge % 4];
         }
+    } else if (name.rfind("schedule:", 0) == 0) {
+        // "schedule:weekday:18" or "schedule:weekend:15": simulated Quetta traffic for a day type and hour.
+        // Heavy: weekdays 8 AM and 5-8 PM, weekends 3-9 PM. Clear: 11 PM-6 AM. Moderate otherwise (10 AM-1 PM included).
+        const std::size_t split = name.find(':', 9);
+        if (split == std::string::npos) {
+            return OpResult::failure(errors::kInvalidField, "Use schedule:weekday:<hour> or schedule:weekend:<hour>.");
+        }
+        const std::string day = name.substr(9, split - 9);
+        int hour = -1;
+        try { hour = std::stoi(name.substr(split + 1)); } catch (...) { hour = -1; }
+        if ((day != "weekday" && day != "weekend") || hour < 0 || hour > 23) {
+            return OpResult::failure(errors::kInvalidField, "Use schedule:weekday:<hour> or schedule:weekend:<hour> with an hour from 0 to 23.");
+        }
+        const bool weekend = day == "weekend";
+        const bool heavy = weekend ? (hour >= 15 && hour <= 20) : (hour == 8 || (hour >= 17 && hour <= 19));
+        const bool calm = hour >= 23 || hour <= 5;
+        // Roads are not all equally busy: a fixed pattern (road number mod 4) keeps the demo repeatable and lets routes change.
+        static const TrafficLevel heavyPattern[4] = {TrafficLevel::Heavy, TrafficLevel::Heavy, TrafficLevel::Moderate, TrafficLevel::Heavy};
+        static const TrafficLevel moderatePattern[4] = {TrafficLevel::Moderate, TrafficLevel::Moderate, TrafficLevel::Clear, TrafficLevel::Moderate};
+        for (std::size_t edge = 0; edge < roads; ++edge) {
+            traffic_[edge] = calm ? TrafficLevel::Clear : heavy ? heavyPattern[edge % 4] : moderatePattern[edge % 4];
+        }
     } else {
         return OpResult::failure(errors::kInvalidField,
                                  "Unknown traffic preset '" + presetName +
@@ -1017,9 +1078,15 @@ OpResult DispatchManager::importState(const StateSnapshot& snapshot) {
 
     const auto routeIsValid = [this](const std::vector<std::string>& route) {
         for (const std::string& locationId : route) {
-            if (!graph_.hasVertex(locationId)) {
-                return false;
-            }
+            if (!graph_.hasVertex(locationId)) return false;
+        }
+        // Saved routes from the previous 18-road demonstration graph must not
+        // survive a migration to the real directed OSM graph unless every hop
+        // is still a traversable road in the new graph.
+        for (std::size_t i = 1; i < route.size(); ++i) {
+            const int from = graph_.indexOf(route[i - 1]);
+            const int to = graph_.indexOf(route[i]);
+            if (graph_.edgeIdBetween(from, to) < 0) return false;
         }
         return true;
     };
@@ -1123,6 +1190,20 @@ OpResult DispatchManager::importState(const StateSnapshot& snapshot) {
 // ---------------------------------------------------------------------------
 // Private helpers
 // ---------------------------------------------------------------------------
+
+bool DispatchManager::hospitalSupports(const Hospital& hospital, const std::string& emergencyType) const {
+    return std::find(hospital.specialties.begin(), hospital.specialties.end(), emergencyType) !=
+           hospital.specialties.end();
+}
+
+FareBreakdown DispatchManager::calculateFare(double distanceKm, double minutes) const {
+    FareBreakdown fare;
+    fare.basePkr = std::round(farePolicy_.baseFarePkr);
+    fare.distancePkr = std::round(distanceKm * farePolicy_.perKmPkr);
+    fare.timePkr = std::round(minutes * farePolicy_.perMinutePkr);
+    fare.totalPkr = fare.basePkr + fare.distancePkr + fare.timePkr;
+    return fare;
+}
 
 // ETA (minutes) of a route whose traffic-adjusted cost is `costKm`.
 double DispatchManager::etaFromCost(double costKm) const {

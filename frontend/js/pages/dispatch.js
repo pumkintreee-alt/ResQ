@@ -9,13 +9,13 @@ import { api } from '../api.js';
 import { h, replaceChildren, skeleton, emptyState, errorState, banner, priorityBadge, statusBadge, formatKm, formatMinutes, runOnce, routeSteps, toast } from '../ui.js';
 import { icon } from '../icons.js';
 import { createMapView } from '../mapview.js';
-import { createWebView, stageTheme } from '../web.js';
+import { placeCodes } from '../placecodes.js';
+import { stageTheme } from '../web.js';
 import { journeyText, legForPhase, clockText, PHASE_LABEL } from '../journey.js';
 import { splitLocations, ROUTE_STYLES } from '../geo.js';
 import { assignAmbulance, chooseHospital, startTrip, completeTrip, resetSimulation } from '../actions.js';
 import { confirmDialog } from '../ui.js';
 
-const MODE_KEY = 'resq.mapMode';
 const STEPS = ['Pending', 'Assigned', 'En Route', 'Completed'];
 const EXCLUDED = { BUSY: ['Busy', 'Already assigned to another emergency'], UNREACHABLE: ['No road route', 'No road route to this location'], BLOCKED_BY_TRAFFIC: ['Blocked by traffic', 'Every route to this location uses a blocked road'] };
 const PHASES = PHASE_LABEL;   // same wording as the journey bar
@@ -29,7 +29,7 @@ export default {
     let hosp = { key: '', status: 'idle', data: null, error: null };
     let candidateChoice = null;
     let hospitalChoice = null;
-    let view = null, webView = null, viewMode = null, webKey = '', webToken = 0, webLeg = 'ambulance', webLegOverride = null, sim = null, simTimer = null, lastMarker = null, webInfo = null, selectedRoad = null, view_unused = null, mapToken = 0, showLabels = false, skippedRoutes = 0, tileNotice = '';
+    let userLeg = false, view = null, webView = null, viewMode = 'map', webKey = '', webToken = 0, webLeg = 'ambulance', webLegOverride = null, sim = null, simTimer = null, lastMarker = null, webInfo = null, selectedRoad = null, mapToken = 0, skippedRoutes = 0, tileNotice = '';
     const sigs = { queue: '', active: '', console: '', traffic: '' };
     const traceCache = new Map();
     const lastPhase = new Map(), lastAuto = new Map(), lastHospital = new Map();   // per emergency: to notice when the journey changes stage / a hospital is chosen
@@ -43,10 +43,42 @@ export default {
     const legendBody = h('div', { class: 'legend-body' });
     const legend = h('details', { class: 'map-legend', 'data-testid': 'map-legend' }, h('summary', null, icon('list'), 'Legend'), legendBody);
     const notices = h('div', { class: 'map-footer', 'data-testid': 'map-notices' });
+    // Beside the map: each short code with its full place name.
+    const placesList = h('aside', { class: 'map-places', 'data-testid': 'map-places', 'aria-label': 'Places on the map' });
+    let placesSig = '';
+    function renderPlaces(locations) {
+      const sig = (locations || []).map((l) => `${l.id}${l.name}`).join('|');
+      if (sig === placesSig) return;
+      placesSig = sig;
+      const codes = placeCodes(locations);
+      const groups = [['Hospital', 'Hospitals'], ['AmbulanceBase', 'Ambulance bases'], ['PickupArea', 'Pickup areas']];
+      replaceChildren(placesList, groups.flatMap(([type, title]) => {
+        const items = (locations || []).filter((l) => l.type === type);
+        return items.length ? [h('h3', null, title), ...items.map((l) => h('div', { class: 'place-row', 'data-type': type }, h('span', { class: 'place-code' }, codes.get(l.id)), h('span', { class: 'place-name' }, l.name)))] : [];
+      }));
+    }
     const controls = h('div', { class: 'map-controls' },
       h('button', { type: 'button', 'aria-label': 'Zoom in', 'data-testid': 'zoom-in', onClick: () => view && view.zoom(1) }, '+'),
       h('button', { type: 'button', 'aria-label': 'Zoom out', 'data-testid': 'zoom-out', onClick: () => view && view.zoom(-1) }, '−'),
-      h('button', { type: 'button', 'aria-label': 'Reset view', 'data-testid': 'zoom-fit', onClick: () => view && view.fit() }, '⤢'));
+      h('button', { type: 'button', 'aria-label': 'Reset view', 'data-testid': 'zoom-fit', onClick: () => view && view.fit() }, '⤢'),
+      h('button', { type: 'button', 'aria-label': 'Full screen', title: 'Full screen (Esc to exit)', 'aria-pressed': 'false', 'data-testid': 'map-fullscreen', onClick: (ev) => {
+        const wrap = ev.currentTarget.closest('.map-body');
+        if (document.fullscreenElement) document.exitFullscreen();
+        else if (wrap.requestFullscreen) {
+          const button = ev.currentTarget;
+          // Re-fit once the new size is in place, both on entering and on leaving.
+          const onChange = () => {
+            const on = document.fullscreenElement === wrap;
+            button.setAttribute('aria-pressed', String(on));
+            button.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+            button.textContent = on ? '✕' : '⛶';
+            setTimeout(() => view && view.fit(), 120);
+            if (!on) document.removeEventListener('fullscreenchange', onChange);
+          };
+          document.addEventListener('fullscreenchange', onChange);
+          wrap.requestFullscreen().catch(() => document.removeEventListener('fullscreenchange', onChange));
+        }
+      } }, '⛶'));
     // ---- journey bar: where is the ambulance, where is it going, what is the simulation clock doing ----
     const journeyStatus = h('div', { class: 'journey-status', 'data-testid': 'journey-status', 'aria-live': 'polite' });
     const journeyWhere = h('div', { class: 'journey-where', 'data-testid': 'journey-where' });
@@ -67,13 +99,8 @@ export default {
       try { await api.setSettings(Number(simSpeed.value)); await pollSim(); }
       catch (error) { toast('error', 'Speed not changed', error.message); }
     }));
-    const modeWeb = h('button', { type: 'button', 'data-testid': 'mode-web', onClick: () => switchMode('web') }, icon('route'), ' Dijkstra web');
-    const modeDiagram = h('button', { type: 'button', 'data-testid': 'mode-diagram', onClick: () => switchMode('diagram') }, icon('network'), ' Diagram');
-    const labelsToggle = h('input', { type: 'checkbox', 'data-testid': 'toggle-labels' });
-    labelsToggle.addEventListener('change', () => { showLabels = labelsToggle.checked; renderMap(); });
-    const segmented = h('div', { class: 'segmented', role: 'group', 'aria-label': 'Network display' }, modeWeb, modeDiagram);
     const trafficBody = h('div', { class: 'card-body stack-sm', 'data-testid': 'traffic-panel' });
-    const labelsSwitch = h('label', { class: 'switch hint' }, labelsToggle, 'km');
+    const mapSourceLabel = h('span', { class: 'chip', 'data-testid': 'map-source' }, 'OpenStreetMap road map · ResQ C++ routing');
     // web playback bar
     const webNarration = h('div', { class: 'web-narration', 'data-testid': 'web-narration', 'aria-live': 'polite' });
     const webSummary = h('div', { class: 'web-summary', 'data-testid': 'web-summary' });
@@ -82,21 +109,45 @@ export default {
     const btnStep = h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'web-step' }, 'Step ›');
     const btnBack = h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'web-back' }, '‹ Back');
     const btnReplay = h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'web-replay' }, icon('refresh'), 'Replay');
-    const speed = h('select', { class: 'select', 'aria-label': 'Animation speed', 'data-testid': 'web-speed', style: 'max-width:110px;padding:4px 8px' }, h('option', { value: '900' }, 'Slow'), h('option', { value: '450', selected: true }, 'Normal'), h('option', { value: '150' }, 'Fast'));
+    const speed = h('select', { class: 'select', 'aria-label': 'Animation speed', 'data-testid': 'web-speed', style: 'max-width:110px;padding:4px 8px' }, h('option', { value: '100' }, 'Slow'), h('option', { value: '40', selected: true }, 'Normal'), h('option', { value: '12' }, 'Fast'));
     const webStepText = h('span', { class: 'hint', 'data-testid': 'web-stepcount' }, '');
     const webLegend = h('div', { class: 'web-legend', 'data-testid': 'web-legend' });
     // The legend follows the stage that is on screen (stage 1 and stage 2 use different colours).
     function renderWebLegend(stage) {
       const me = stageTheme(stage), other = stageTheme(stage === 'hospital' ? 'ambulance' : 'hospital');
-      const items = [[me.explore, 'Dijkstra exploring'], [me.route, 'Selected route (this stage)'], [other.route, 'Other stage (dashed)'], ['#F5B942', 'Moderate traffic'], ['#FF414D', 'Heavy / blocked'], ['#3a4a63', 'Unexplored']];
+      const items = [[me.explore, 'Dijkstra exploring'], [me.route, 'Selected route (this stage)'], [other.route, 'Other stage (dashed)'], ['#F5B942', 'Moderate traffic'], ['#FF414D', 'Heavy / blocked'], ['#3a4a63', 'Unexplored'], ['#F5B942', 'Previous route (after a traffic change)'], ['#c084fc', 'Other ambulances’ routes (dotted, with time and distance)'], ['#E879F9', 'Selected route to the hospital'], ['#9fb8d6', 'Zoom in: numbers on roads = cost (km × traffic); the smallest total wins']];
       replaceChildren(webLegend, items.map(([c, t]) => h('span', null, h('i', { style: `background:${c}` }), t)));
     }
     renderWebLegend('ambulance');
-    const webBar = h('div', { class: 'web-bar', 'data-testid': 'web-bar', hidden: true }, webLegBar, h('div', { class: 'row' }, btnPlay, btnStep, btnBack, btnReplay, speed, webStepText), webNarration, webSummary, webLegend);
+    const webBar = h('div', { class: 'web-bar', 'data-testid': 'web-bar' }, h('div', { class: 'section-title' }, 'C++ Dijkstra exploration on this road map'), webLegBar, h('div', { class: 'row' }, btnPlay, btnStep, btnBack, btnReplay, speed, webStepText), webNarration, webSummary, webLegend);
     btnPlay.addEventListener('click', () => { if (!webView) return; if (webView.playing) webView.pause(); else webView.play(); });
     btnStep.addEventListener('click', () => webView && webView.step());
     btnBack.addEventListener('click', () => webView && webView.back());
-    btnReplay.addEventListener('click', () => webView && webView.replay());
+    // Replay = the whole case: search to the patient, its route, search to the hospital, its route, then the ambulance drives both.
+    let replayRun = null;
+    async function fullReplay() {
+      const e = selected(), ambulance = e && store.ambulance(e.assignedAmbulanceId), hospital = e && e.hospitalId ? store.hospital(e.hospitalId) : null;
+      const first = e && e.ambulanceRoute && e.ambulanceRoute.locations, second = e && e.hospitalRoute && e.hospitalRoute.locations;
+      if (!webView || !ambulance || !hospital || !first || !second) { webView && webView.replay(); return; }   // only one leg known yet
+      const run = replayRun = {};
+      const alive = () => replayRun === run;
+      const [leg1, leg2] = await Promise.all([fetchTrace(ambulance.baseLocationId, e.locationId), fetchTrace(e.locationId, hospital.locationId)]);
+      if (!alive()) return;
+      const searchLeg = async (stage, data, locations, text) => {
+        toast('info', 'Replay', text);
+        const scenario = { ...webView.scenario, stage, trace: data.trace, route: { locations, segments: data.segments }, alternatives: [], previousRoute: null, routeLabel: '', journey: null };
+        webView.setScenario(scenario, { autoplay: true });
+        const total = data.trace.events.length;
+        while (alive() && webView.scenario === scenario && webView.stepCount < total) await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 900));
+        return alive() && webView.scenario === scenario;
+      };
+      if (!(await searchLeg('ambulance', leg1, first, `Replay 1 of 3: ${ambulance.id} searches the way to the patient`))) return;
+      if (!(await searchLeg('hospital', leg2, second, 'Replay 2 of 3: searching the way from the patient to the hospital'))) return;
+      toast('info', 'Replay', 'Replay 3 of 3: the ambulance drives both selected routes');
+      webView.playJourney(first, second, ambulance.id, 11000, () => alive() && toast('success', 'Replay finished', e.status === 'Completed' ? `Emergency completed, ${ambulance.id} is free again.` : 'The ambulance reached the hospital in the replay.'));
+    }
+    btnReplay.addEventListener('click', () => { replayRun = null; fullReplay(); });
     speed.addEventListener('change', () => webView && webView.setSpeed(Number(speed.value)));
 
     root.append(h('div', { class: 'dispatch' },
@@ -106,8 +157,8 @@ export default {
       h('div', { class: 'col map-col' },
         h('section', { class: 'card map-card' },
           h('div', { class: 'card-head' }, icon('network'), h('h2', { 'data-testid': 'map-title' }, 'Network view'),
-            h('div', { class: 'right' }, labelsSwitch, segmented)),
-          journeyBar, h('div', { class: 'map-wrap' }, mapHost, legend, controls), webBar, notices)),
+            h('div', { class: 'right' }, mapSourceLabel)),
+          journeyBar, h('div', { class: 'map-body' }, h('div', { class: 'map-wrap' }, mapHost, legend, controls), placesList), webBar, notices)),
       h('div', { class: 'col console' },
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, icon('network'), h('h2', null, 'Traffic simulation')), trafficBody),
         h('section', { class: 'card' }, h('div', { class: 'card-head' }, icon('dispatch'), h('h2', null, 'Dispatch console')), consoleBody))));
@@ -160,6 +211,11 @@ export default {
         if (hosp.key !== key) return;
         hosp = { key, status: 'ready', data, error: null };
         if (e.hospitalId) hospitalChoice = e.hospitalId;
+        else if (!hospitalChoice) {
+          // Preselect the suitable hospital with the lowest ETA; the dispatcher can still change it.
+          const best = (data.hospitals || []).filter((o) => o.reachable && o.eligible).sort((a, b) => a.estimatedMinutes - b.estimatedMinutes)[0];
+          if (best) { hospitalChoice = best.id; webLegOverride = 'hospital'; }   // the search to the chosen hospital plays once
+        }
       } catch (error) {
         if (hosp.key !== key) return;
         hosp = { key, status: 'error', data: null, error };
@@ -200,7 +256,7 @@ export default {
     function summary(e) {
       return h('div', { class: 'stack-sm' },
         h('div', { class: 'row' }, h('strong', { class: 'mono', 'data-testid': 'console-id' }, e.id), priorityBadge(e.priority), statusBadge(e.status)),
-        h('div', null, e.description), h('div', { class: 'muted row' }, icon('pin'), e.locationName), stepTrack(e.status));
+        h('div', null, e.description), h('div', { class: 'muted row' }, icon('activity'), `${e.emergencyType || 'General'} emergency`), h('div', { class: 'muted row' }, icon('pin'), e.locationName), stepTrack(e.status));
     }
 
     function routeBlock(title, route, color) {
@@ -249,14 +305,16 @@ export default {
       if (hosp.status === 'error') return errorState(hosp.error.message, () => loadHospitals(true));
       const options = hosp.data.hospitals;
       const changed = hospitalChoice && hospitalChoice !== e.hospitalId;
+      const noSuitableHospital = !options.some((option) => option.eligible && option.reachable);
       const save = h('button', { class: 'btn', type: 'button', disabled: !changed, 'data-testid': 'save-hospital' }, icon('hospital'), e.hospitalId ? 'Change destination' : 'Save destination');
       save.addEventListener('click', () => runOnce(save, async () => { const hospital = store.hospital(hospitalChoice); if (hospital) await chooseHospital(e, hospital); }));
       const start = h('button', { class: 'btn btn-primary', type: 'button', disabled: !e.hospitalId || changed, 'data-testid': 'start-trip' }, icon('play'), 'Start trip');
       start.addEventListener('click', () => runOnce(start, () => startTrip(e)));
       return h('div', { class: 'stack' },
+        noSuitableHospital ? banner('warn', 'No suitable hospital found', `No reachable hospital in the current dataset supports ${e.emergencyType} emergencies. Do not start this trip until a suitable destination is available.`) : null,
         h('div', { class: 'stack-sm' }, h('div', { class: 'section-title' }, 'Destination hospital'),
           options.map((o) => {
-            const input = h('input', { type: 'radio', name: 'hospital', value: o.id, checked: o.id === hospitalChoice, disabled: !o.reachable, 'data-testid': `hospital-${o.id}` });
+            const input = h('input', { type: 'radio', name: 'hospital', value: o.id, checked: o.id === hospitalChoice, disabled: !o.reachable || !o.eligible, 'data-testid': `hospital-${o.id}` });
             input.addEventListener('change', () => {
             hospitalChoice = o.id;
             webLegOverride = 'hospital';
@@ -272,11 +330,20 @@ export default {
             renderConsole(true);
             renderMap();
             });
-            return h('label', { class: `choice${o.id === hospitalChoice ? ' checked' : ''}${o.reachable ? '' : ' disabled'}` }, input,
-              h('div', null, h('strong', null, o.name), h('div', { class: 'hint' }, o.reachable ? o.locationName : 'No road route from this emergency')),
-              o.reachable ? h('div', { style: 'text-align:right' }, h('b', null, formatKm(o.distanceKm)), h('div', { class: 'hint' }, formatMinutes(o.estimatedMinutes))) : null);
+            return h('label', { class: `choice${o.id === hospitalChoice ? ' checked' : ''}${o.reachable && o.eligible ? '' : ' disabled'}` }, input,
+              h('div', null, h('strong', null, o.name), h('div', { class: 'hint' }, (o.specialties || []).join(' · ')), h('div', { class: 'hint' }, !o.eligible ? (o.suitabilityReason || `Not suitable for ${e.emergencyType}`) : o.reachable ? o.locationName : 'No road route from this emergency')),
+              o.reachable && o.eligible ? h('div', { style: 'text-align:right' }, h('b', null, formatKm(o.distanceKm)), h('div', { class: 'hint' }, formatMinutes(o.estimatedMinutes)), h('div', { class: 'hint' }, `PKR ${Math.round(o.fare?.total || 0)}`)) : null);
           }),
-          h('p', { class: 'hint' }, 'Distances are road distances from the emergency. ResQ has no information about hospital capacity or suitability.')),
+          (() => {
+            // Uber-style fare estimate for the hospital that is selected right now (patient pickup to hospital).
+            const o = options.find((x) => x.id === hospitalChoice && x.reachable && x.eligible && x.fare);
+            return o ? h('div', { class: 'card card-pad stack-sm', 'data-testid': 'fare-estimate' }, h('div', { class: 'section-title' }, 'Estimated trip fare (pickup → hospital)'),
+              h('div', { class: 'row between' }, h('span', { class: 'hint' }, 'Base fare'), h('strong', null, `PKR ${o.fare.baseFare}`)),
+              h('div', { class: 'row between' }, h('span', { class: 'hint' }, `Distance (${formatKm(o.distanceKm)})`), h('strong', null, `PKR ${o.fare.distanceCharge}`)),
+              h('div', { class: 'row between' }, h('span', { class: 'hint' }, `Time (${formatMinutes(o.estimatedMinutes)})`), h('strong', null, `PKR ${o.fare.timeCharge}`)),
+              h('div', { class: 'row between' }, h('b', null, 'Estimated total'), h('b', { style: 'font-size:18px' }, `PKR ${o.fare.total}`))) : null;
+          })(),
+          h('p', { class: 'hint' }, `Only hospitals supporting ${e.emergencyType} emergencies can be selected. Distance, ETA and estimated fare are calculated from the emergency pickup location.`)),
         h('div', { class: 'row' }, save, start),
         e.hospitalId ? null : h('p', { class: 'hint' }, 'Choose and save a destination to enable "Start trip".'));
     }
@@ -302,6 +369,7 @@ export default {
         if (e.status === 'Assigned') parts.push(hospitalSection(e));
         if (e.status === 'En Route' || e.status === 'Completed') {
           parts.push(h('div', { class: 'stack-sm' }, h('div', { class: 'section-title' }, 'Destination hospital'), h('div', { class: 'row' }, icon('hospital'), h('strong', { 'data-testid': 'destination' }, e.hospitalName || '—'))), routeBlock('Route to the hospital', e.hospitalRoute, ROUTE_STYLES.hospital.color));
+          if (e.hospitalFare) parts.push(h('div', { class: 'card card-pad stack-sm', 'data-testid': 'hospital-fare' }, h('div', { class: 'section-title' }, 'Estimated patient trip fare'), h('div', { class: 'row between' }, h('span', { class: 'hint' }, 'Base fare'), h('strong', null, `PKR ${e.hospitalFare.baseFare}`)), h('div', { class: 'row between' }, h('span', { class: 'hint' }, 'Distance charge'), h('strong', null, `PKR ${e.hospitalFare.distanceCharge}`)), h('div', { class: 'row between' }, h('span', { class: 'hint' }, 'Time charge'), h('strong', null, `PKR ${e.hospitalFare.timeCharge}`)), h('div', { class: 'row between' }, h('strong', null, 'Estimated total'), h('strong', null, `PKR ${e.hospitalFare.total}`)), h('p', { class: 'hint' }, 'Illustrative simulation fare only; not an actual ambulance charge.')));
         }
         if (e.status === 'En Route' && e.trip) {
           parts.push(h('div', { class: 'stack-sm', 'data-testid': 'trip-progress' }, h('div', { class: 'section-title' }, 'Simulated trip'),
@@ -342,40 +410,38 @@ export default {
     }
 
     function renderLegend() {
-      legend.hidden = viewMode === 'web';
+      legend.hidden = false;
       const item = (swatch, label) => h('div', null, swatch, label);
       const dot = (c) => h('span', { class: 'sw', style: `background:${c};border-radius:50%` });
       const line = (c, dash) => h('span', { class: 'sw line', style: dash ? `background:repeating-linear-gradient(90deg,${c} 0 6px,transparent 6px 10px)` : `background:${c}` });
-      replaceChildren(legendBody, item(dot('#16a085'), 'Hospital'), item(dot('#3b82f6'), 'Ambulance base (number = available, simulated)'), item(dot('#ef4444'), 'Emergency'), item(dot('#64748b'), 'Junction / landmark'),
-        item(line(ROUTE_STYLES.preview.color, true), 'Recommended route (preview)'), item(line(ROUTE_STYLES.ambulance.color), 'Ambulance route'), item(line(ROUTE_STYLES.hospital.color), 'Hospital route'));
+      replaceChildren(legendBody,
+        item(dot('#16a085'), 'Hospital'), item(dot('#3b82f6'), 'Ambulance base (simulated location)'),
+        item(dot('#ef4444'), 'Emergency / pickup location'), item(dot('#f59e0b'), 'Nearest-road snap suggestion'),
+        item(line('#39ff88'), 'Dijkstra explored / relaxed road'), item(line('#168bff'), 'Selected C++ Dijkstra route'),
+        item(line('#f59e0b'), 'Rejected alternative'), item(line('#ef4444', true), 'Blocked road'));
     }
 
     function renderNotices() {
       const map = store.state.map;
-      const chips = [h('span', { class: 'chip' }, icon('info'), 'Ambulances are shown at their base: simulated positions, not real-time tracking.')];
-      if (viewMode === 'web') chips.push(h('span', { class: 'chip', 'data-testid': 'web-notice' }, icon('network'), 'Schematic layout of the simulated road network (not geographic). Colours come from the C++ Dijkstra trace and the simulated traffic.'));
-      if (viewMode === 'diagram') chips.push(h('span', { class: 'chip', 'data-testid': 'diagram-notice' }, icon('network'), 'Schematic diagram: the layout is not geographic. Distances come from the road dataset.'));
+      const chips = [h('span', { class: 'chip' }, icon('info'), 'Ambulances are shown at their base: simulated positions, not live GPS tracking.')];
       if (map) {
         const { mappable, unmapped } = splitLocations(map.locations);
-        if (!mappable.length) chips.push(h('span', { class: 'chip', 'data-testid': 'no-coords-notice' }, icon('alert'), 'No verified coordinates yet, so the real map is unavailable.'));
-        else if (viewMode === 'map' && unmapped.length) chips.push(h('span', { class: 'chip' }, icon('alert'), `${unmapped.length} location(s) without verified coordinates are not shown.`));
+        chips.push(h('span', { class: 'chip', 'data-testid': 'map-anchor-notice' }, icon('alert'), `${mappable.length} mapped ResQ markers; original coordinates and road access are not yet field-verified.`));
+        if (unmapped.length) chips.push(h('span', { class: 'chip' }, icon('alert'), `${unmapped.length} location(s) have no usable coordinates and cannot be placed on the map.`));
+        if (map.roadNetworkSource) chips.push(h('span', { class: 'chip' }, `${map.roadNetworkSource} · ${Number(map.roadNetworkJunctions || 0).toLocaleString()} road junctions`));
       }
-      if (viewMode === 'map' && skippedRoutes) chips.push(h('span', { class: 'chip', 'data-testid': 'route-skipped-notice' }, icon('alert'), 'A route is not drawn because some of its locations have no verified coordinates. Use the diagram.'));
       if (tileNotice) chips.push(h('span', { class: 'chip' }, icon('alert'), tileNotice));
       replaceChildren(notices, chips);
     }
 
     function renderModeButtons() {
-      const map = store.state.map;
-      const hasCoords = !!map && splitLocations(map.locations).mappable.length > 0;
-      modeWeb.setAttribute('aria-pressed', String(viewMode === 'web'));
-      webBar.hidden = viewMode !== 'web';
-      labelsSwitch.hidden = viewMode === 'web';
-      modeDiagram.setAttribute('aria-pressed', String(viewMode === 'diagram'));
-      controls.hidden = viewMode === 'web';   // Leaflet draws its own zoom buttons
+      // There is intentionally one geographic map mode. Dijkstra is drawn as
+      // overlays on this map instead of switching to a separate spider-web view.
+      controls.hidden = false;
+      webBar.hidden = false;
     }
 
-    // ---------------- Dijkstra web (spider-web view) ----------------
+    // ---------------- C++ Dijkstra trace rendered on the geographic map ----------------
     async function fetchTrace(from, to) {
       const key = `${trafficSig()}|${from}|${to}`;
       if (traceCache.has(key)) return traceCache.get(key);
@@ -385,7 +451,7 @@ export default {
       return data;
     }
 
-    // Which route should the web show? (the picture only replays what the C++ backend returns)
+    // Which route should the map show? (the overlay only replays what the C++ backend returns)
     function legPlan() {
       const e = selected();
       if (!e) return null;
@@ -394,6 +460,9 @@ export default {
         const c = rec.data.candidates.find((x) => x.ambulanceId === candidateChoice) || rec.data.recommended;
         const best = c.ambulanceId === rec.data.recommended.ambulanceId;
         return { stage: 'ambulance', from: c.baseLocationId, to: e.locationId, baseId: c.baseLocationId, pickupId: e.locationId, hospitalId: null, ambulanceId: c.ambulanceId, journey: null,
+          alternatives: rec.data.candidates.filter((x, i, all) => x.baseLocationId !== c.baseLocationId && all.findIndex((y) => y.baseLocationId === x.baseLocationId) === i && x.route?.length > 1)
+            .map((x) => ({ ambulanceId: x.ambulanceId, locations: x.route, minutes: x.estimatedMinutes, km: x.distanceKm })),
+          label: `${c.ambulanceId} · ${formatMinutes(c.estimatedMinutes)} · ${formatKm(c.distanceKm)}`,
           prefetched: best ? { trace: rec.data.trace, route: c.route, segments: c.segments, distanceKm: c.distanceKm, estimatedMinutes: c.estimatedMinutes } : null };
       }
       // Assigned / En Route / Completed: the web follows the journey. Stage 1 shows base -> emergency,
@@ -402,12 +471,11 @@ export default {
       const phase = trip ? trip.phase : 'NotStarted';
       const autoLeg = trip ? legForPhase(trip.phase) : 'ambulance';
       // When the journey moves to its next stage, the screen follows it (a manual choice is forgotten).
-      if (lastAuto.get(e.id) !== phase) { lastAuto.set(e.id, phase); webLegOverride = null; }
+      if (lastAuto.get(e.id) !== phase) { lastAuto.set(e.id, phase); webLegOverride = null; userLeg = false; }
       // The moment a hospital is chosen, show the second Dijkstra search (emergency -> hospital) once.
       if (!lastHospital.has(e.id)) lastHospital.set(e.id, e.hospitalId || '');
       if (e.hospitalId && lastHospital.get(e.id) !== e.hospitalId) {
         lastHospital.set(e.id, e.hospitalId);
-        if (e.status === 'Assigned') webLegOverride = 'hospital';
       }
       webLeg = webLegOverride || autoLeg;
       const ambulance = store.ambulance(e.assignedAmbulanceId);
@@ -494,14 +562,33 @@ export default {
       const e = selected();
       const hospital = e && e.status !== 'Pending' ? store.hospital(e.hospitalId || hospitalChoice) : null;
       replaceChildren(webLegBar, hospital ? [
-        h('button', { class: 'btn btn-sm', type: 'button', 'aria-pressed': String(webLeg === 'ambulance'), 'data-testid': 'leg-ambulance', onClick: () => { webLegOverride = 'ambulance'; webKey = ''; renderWeb(); } }, 'Ambulance → pickup'),
-        h('button', { class: 'btn btn-sm', type: 'button', 'aria-pressed': String(webLeg === 'hospital'), 'data-testid': 'leg-hospital', onClick: () => { webLegOverride = 'hospital'; webKey = ''; renderWeb(); } }, 'Pickup → hospital')] : []);
+        h('button', { class: 'btn btn-sm', type: 'button', 'aria-pressed': String(webLeg === 'ambulance'), 'data-testid': 'leg-ambulance', onClick: () => { userLeg = true; webLegOverride = 'ambulance'; webKey = ''; renderWeb(); } }, 'Ambulance → pickup'),
+        h('button', { class: 'btn btn-sm', type: 'button', 'aria-pressed': String(webLeg === 'hospital'), 'data-testid': 'leg-hospital', onClick: () => { userLeg = true; webLegOverride = 'hospital'; webKey = ''; renderWeb(); } }, 'Pickup → hospital')] : []);
       replaceChildren(webSummary, info ? [
         h('span', { class: 'chip', 'data-testid': 'web-stage', style: `color:${stageTheme(info.stage).route};border-color:${stageTheme(info.stage).route}` }, stageTheme(info.stage).name),
         info.ambulanceId ? h('span', { class: 'chip blue' }, icon('ambulance'), info.ambulanceId) : null,
         h('span', { class: 'chip', 'data-testid': 'web-distance' }, `Route distance ${formatKm(info.distanceKm)}`),
         h('span', { class: 'chip', 'data-testid': 'web-eta' }, `Simulated ETA ${formatMinutes(info.estimatedMinutes)}`),
-        h('span', { class: 'chip' }, info.reachable ? 'Route found' : 'No usable route')] : []);
+        h('span', { class: 'chip' }, info.reachable ? 'Route found' : 'No usable route'),
+        info.change ? h('span', { class: 'chip', 'data-testid': 'web-traffic-change', style: 'color:#f5b942;border-color:#f5b942' }, info.change.changed
+          ? `Traffic changed: new route (${formatMinutes(info.change.minutesBefore)} → ${formatMinutes(info.change.minutesAfter)}), old route dashed`
+          : `Traffic changed: same route (${formatMinutes(info.change.minutesBefore)} → ${formatMinutes(info.change.minutesAfter)})`) : null] : []);
+    }
+
+    // Remember the last route per leg, so a traffic change can show what changed.
+    const routeMemory = new Map();
+    function trackRouteChange(plan, data) {
+      const key = [plan.stage, plan.from, plan.to, plan.ambulanceId].join('|');
+      const sig = trafficSig();
+      const now = { ids: (data.route || []).map((l) => l.id).join('>'), route: data.route || [], minutes: data.estimatedMinutes, km: data.distanceKm };
+      const entry = routeMemory.get(key);
+      if (!entry) { routeMemory.set(key, { sig, now, before: null }); return null; }
+      // New traffic: what was shown until now becomes the "before". The data can arrive in two steps, so the
+      // current route is refreshed while the traffic stays the same, and compared with the same "before".
+      if (entry.sig !== sig) { entry.before = entry.now; entry.sig = sig; }
+      entry.now = now;
+      if (!entry.before) return null;
+      return { changed: entry.before.ids !== now.ids, previous: entry.before.route, minutesBefore: entry.before.minutes, minutesAfter: now.minutes, kmBefore: entry.before.km, kmAfter: now.km };
     }
 
     async function renderWeb() {
@@ -510,6 +597,18 @@ export default {
       const map = store.state.map;
       const plan = legPlan();
       const base = { locations: map.locations, roads: map.roads, traffic: store.trafficLevels() };
+      // Hospital saved: no search any more, just both selected routes (and the ambulance driving them during the trip).
+      const chosen = selected();
+      if (chosen && chosen.hospitalId && ['Assigned', 'En Route', 'Completed'].includes(chosen.status) && !userLeg && chosen.ambulanceRoute?.locations?.length > 1 && chosen.hospitalRoute?.locations?.length > 1) {
+        const bothKey = `both|${chosen.id}|${chosen.hospitalId}|${chosen.ambulanceRoute.locations.length}|${chosen.hospitalRoute.locations.length}`;
+        if (bothKey !== webKey) {
+          webKey = bothKey; webInfo = null;
+          webView.setScenario({ ...base, trace: null, route: null, stage: 'both', journey: { active: true }, bothRoutes: { first: chosen.ambulanceRoute.locations, second: chosen.hospitalRoute.locations } });
+          renderWebBar(null); webStepText.textContent = '';
+          webNarration.textContent = 'Both selected routes are saved. During the simulation the ambulance drives them; use Replay to watch the whole case again.';
+        } else webView.repaint();
+        return;
+      }
       if (!plan) {
         const key = `none|${trafficSig()}`;
         if (key !== webKey) { webKey = key; webInfo = null; webView.setScenario({ ...base, trace: null, route: null }); renderWebBar(null); webNarration.textContent = 'Select the next emergency to see Dijkstra search for the best ambulance route.'; webStepText.textContent = ''; }
@@ -520,11 +619,12 @@ export default {
       if (token !== webToken) return;
       // The key must also say whether a journey is under way: after Assign the route is the same but the
       // picture must be rebuilt (route always visible, other stage drawn faintly, marker on).
-      const key = [plan.from, plan.to, trafficSig(), data.trace.events.length, plan.ambulanceId, plan.journey ? 'journey' : 'choice'].join('|');
+      const key = [plan.stage, plan.from, plan.to, trafficSig(), data.trace.events.length, plan.ambulanceId, plan.journey ? 'journey' : 'choice', (plan.alternatives || []).map((x) => x.ambulanceId).join(',')].join('|');
       if (key === webKey) { webView.repaint(); return; }
       webKey = key;
-      webInfo = { stage: plan.stage, ambulanceId: plan.ambulanceId, distanceKm: data.distanceKm, estimatedMinutes: data.estimatedMinutes, reachable: data.route.length > 0 };
-      webView.setScenario({ ...base, trace: data.trace, route: { locations: data.route, segments: data.segments }, baseId: plan.baseId, pickupId: plan.pickupId, hospitalId: plan.hospitalId, journey: plan.journey, stage: plan.stage }, { autoplay: true });
+      const change = trackRouteChange(plan, data);
+      webInfo = { change, stage: plan.stage, ambulanceId: plan.ambulanceId, distanceKm: data.distanceKm, estimatedMinutes: data.estimatedMinutes, reachable: data.route.length > 0 };
+      webView.setScenario({ ...base, stage: plan.stage, trace: data.trace, route: { locations: data.route, segments: data.segments }, alternatives: plan.alternatives || [], routeLabel: plan.label || '', previousRoute: change && change.changed ? { locations: change.previous } : null, baseId: plan.baseId, pickupId: plan.pickupId, hospitalId: plan.hospitalId, journey: plan.journey, stage: plan.stage }, { autoplay: true });
       renderWebLegend(plan.stage);
       webView.setMarker(currentMarker());
       renderWebBar(webInfo);
@@ -564,11 +664,26 @@ export default {
         h('div', { class: 'row', 'data-testid': 'traffic-summary' }, ['Clear', 'Moderate', 'Heavy', 'Blocked'].map((n) => h('span', { class: `tl tl-${n.toLowerCase()}` }, `${s[n.toLowerCase()]} ${n}`))),
         h('div', { class: 'section-title' }, 'Scenario'),
         h('div', { class: 'row' }, preset('clear', 'Clear'), preset('moderate', 'Moderate'), preset('rush_hour', 'Rush hour'), preset('heavy', 'Heavy')),
+        h('div', { class: 'section-title' }, 'Day and hour (simulated Quetta traffic)'),
+        (() => {
+          const day = h('select', { 'data-testid': 'traffic-day', 'aria-label': 'Day type' }, h('option', { value: 'weekday' }, 'Weekday'), h('option', { value: 'weekend' }, 'Weekend'));
+          const hour = h('select', { 'data-testid': 'traffic-hour', 'aria-label': 'Hour' }, Array.from({ length: 24 }, (_, i) => h('option', { value: String(i) }, `${i % 12 || 12}:00 ${i < 12 ? 'AM' : 'PM'}`)));
+          hour.value = String(new Date().getHours()); day.value = [0, 6].includes(new Date().getDay()) ? 'weekend' : 'weekday';
+          const apply = h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'traffic-apply', onClick: (ev) => runOnce(ev.currentTarget, () => trafficAction(async () => {
+            try { await api.trafficPreset(`schedule:${day.value}:${hour.value}`); } catch (error) {
+              // An older server build does not know the day/hour schedule: use the closest fixed preset instead.
+              const h24 = Number(hour.value), heavy = day.value === 'weekend' ? h24 >= 15 && h24 <= 20 : h24 === 8 || (h24 >= 17 && h24 <= 19);
+              await api.trafficPreset(heavy ? 'rush_hour' : (h24 >= 23 || h24 <= 5) ? 'clear' : 'moderate');
+              toast('info', 'Older server build', 'The server does not have the day/hour schedule yet, so the closest preset was applied. Rebuild the C++ server to use it.');
+            }
+          }, 'Traffic for the chosen day and hour applied.')) }, 'Apply');
+          return h('div', { class: 'row' }, day, hour, apply);
+        })(),
         h('div', { class: 'section-title' }, 'Single road'),
         road ? h('div', { class: 'stack-sm', 'data-testid': 'road-editor' },
           h('div', null, h('strong', null, `${road.from.id} – ${road.to.id}`), h('span', { class: 'muted' }, ` · ${road.distanceKm} km`)),
           h('div', { class: 'traffic-grid' }, ['Clear', 'Moderate', 'Heavy', 'Blocked'].map((lv) => h('button', { class: `btn-seg lv-${lv.toLowerCase()}`, type: 'button', 'aria-pressed': String(road.level === lv), 'data-testid': `road-${lv}`, onClick: (ev) => runOnce(ev.currentTarget, () => trafficAction(() => api.setTraffic(road.roadId, lv), `${road.from.id} – ${road.to.id} is now ${lv}.`)) }, lv))))
-          : h('p', { class: 'hint' }, 'Click a road in the Dijkstra web to change its traffic.'),
+          : h('p', { class: 'hint' }, 'The highlighted road geometry comes from the same OSM graph used by C++ Dijkstra. Time-based traffic profiles are the next integration stage.'),
         h('div', { class: 'row' },
           h('button', { class: 'btn btn-sm btn-primary', type: 'button', 'data-testid': 'recalculate', onClick: (ev) => runOnce(ev.currentTarget, async () => { traceCache.clear(); webKey = ''; await store.refresh(); await loadRecommendation(true); renderMap(); toast('info', 'Dispatch recalculated', 'The C++ server ran Dijkstra again with the current traffic.'); }) }, icon('refresh'), 'Recalculate dispatch'),
           h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'reset-traffic', onClick: (ev) => runOnce(ev.currentTarget, () => trafficAction(() => api.trafficReset(), 'All roads are Clear.')) }, 'Reset traffic'),
@@ -583,50 +698,44 @@ export default {
     }
 
     function renderMap() {
-      if (viewMode === 'web') { renderWeb(); return; }
       const map = store.state.map;
       if (!view || !map) return;
       try {
-        view.update({ locations: map.locations, roads: map.roads, ambulances: store.state.ambulances || [], emergencies: emergencies(), selectedEmergencyId: selectedId, routes: buildRoutes(), showRoadLabels: showLabels });
-        if (view.setMarker) view.setMarker(currentMarker());
+        renderPlaces(map.locations);
+        view.update({ traffic: store.trafficLevels(), roadGeometry: map.roadGeometry, locations: map.locations, roads: map.roads || [], ambulances: store.state.ambulances || [], emergencies: emergencies(), selectedEmergencyId: selectedId, routes: [], showRoadLabels: true });
+        view.setMarker(currentMarker());
         const skipped = (view.skipped || []).length;
         if (skipped !== skippedRoutes) { skippedRoutes = skipped; renderNotices(); }
+        renderWeb();
       } catch (error) { console.error(error); }
     }
 
-    async function switchMode(mode, { remember = true } = {}) {
+    async function switchMode() {
       const token = ++mapToken;
-      if (view) { view.destroy(); view = null; }
-      if (webView) { webView.destroy(); webView = null; }
-      if (mode === 'web') {
-        webView = createWebView(mapHost, { onRoadClick: (id) => { selectedRoad = id; webView.selectRoad(id); renderTrafficPanel(true); }, onStep: onWebStep });
-        viewMode = 'web'; webKey = ''; tileNotice = '';
-        if (remember) { try { localStorage.setItem(MODE_KEY, mode); } catch (_) { /* ignore */ } }
-        root.querySelector('[data-testid=map-title]').textContent = 'Dijkstra web';
-        renderModeButtons(); renderLegend(); renderNotices(); renderWeb();
-        return;
-      }
+      if (view) { view.destroy(); view = null; webView = null; }
       let created = null;
       try {
-        created = await createMapView(mapHost, { mode, onLocationClick: () => {} });
+        created = await createMapView(mapHost, {
+          onLocationClick: () => {},
+          onRoadClick: (id) => { selectedRoad = id; renderTrafficPanel(true); },
+          onTraceStep: onWebStep
+        });
       } catch (error) {
-        if (mode === 'map') { toast('info', 'Real map unavailable', `${error.message} Showing the network diagram instead.`); return switchMode('diagram', { remember: false }); }
-        throw error;
+        tileNotice = error.message;
+        renderNotices();
+        toast('error', 'Map unavailable', error.message);
+        return;
       }
       if (token !== mapToken) { created.destroy(); return; }
-      view = created; viewMode = mode; tileNotice = ''; skippedRoutes = 0;
+      view = created;
+      webView = created; // Dijkstra animation is rendered as overlays on this same geographic map.
+      viewMode = 'map'; webKey = ''; tileNotice = ''; skippedRoutes = 0;
       view.onNotice = (message) => { tileNotice = message; renderNotices(); };
-      if (remember) { try { localStorage.setItem(MODE_KEY, mode); } catch (_) { /* ignore */ } }
-      root.querySelector('[data-testid=map-title]').textContent = mode === 'map' ? 'Live map (OpenStreetMap)' : 'Network diagram';
+      root.querySelector('[data-testid=map-title]').textContent = 'Live road map · C++ Dijkstra';
       renderModeButtons(); renderLegend(); renderNotices(); renderMap();
     }
 
-    async function chooseInitialMode() {
-      let preferred = 'web';
-      try { preferred = localStorage.getItem(MODE_KEY) || 'web'; } catch (_) { /* ignore */ }
-      const hasCoords = splitLocations(store.state.map.locations).mappable.length > 0;
-      await switchMode(preferred === 'diagram' ? 'diagram' : 'web', { remember: false });
-    }
+    async function chooseInitialMode() { await switchMode(); }
 
     // ------------------------------------------------------------ orchestration
     let started = false;
@@ -642,6 +751,6 @@ export default {
     renderLegend(); renderModeButtons();
     refreshAll(true);
     pollSim().then(scheduleSimPoll);
-    return () => { unsubscribe(); if (simTimer) { clearTimeout(simTimer); simTimer = null; } mapToken++; webToken++; if (view) { view.destroy(); view = null; } if (webView) { webView.destroy(); webView = null; } };
+    return () => { unsubscribe(); if (simTimer) { clearTimeout(simTimer); simTimer = null; } mapToken++; webToken++; if (view) { view.destroy(); view = null; webView = null; } else if (webView) { webView.destroy(); webView = null; } };
   }
 };

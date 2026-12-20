@@ -1,7 +1,7 @@
 // newEmergency.js - register an emergency. Validation here is only for instant feedback;
 // the C++ server validates again and remains the authority.
 import { api, ApiError } from '../api.js';
-import { validateEmergencyForm, PRIORITIES } from '../validate.js';
+import { validateEmergencyForm, PRIORITIES, EMERGENCY_TYPES } from '../validate.js';
 import { h, replaceChildren, runOnce, toast, banner, emptyState, priorityBadge } from '../ui.js';
 import { icon } from '../icons.js';
 import { typeLabel, pickupLocations } from '../geo.js';
@@ -21,9 +21,10 @@ export default {
 
     // ---- form controls ----
     const location = h('select', { class: 'select', id: 'f-location', name: 'locationId', 'aria-describedby': 'e-location', 'data-testid': 'field-location', required: true });
+    const emergencyType = h('select', { class: 'select', id: 'f-emergency-type', name: 'emergencyType', 'aria-describedby': 'e-emergency-type', 'data-testid': 'field-emergency-type', required: true }, h('option', { value: '' }, 'Select emergency type…'), EMERGENCY_TYPES.map((type) => h('option', { value: type }, type)));
     const description = h('textarea', { class: 'textarea', id: 'f-description', name: 'description', 'aria-describedby': 'e-description', placeholder: 'e.g. Simulated road accident, two vehicles', 'data-testid': 'field-description' });
     const counter = h('div', { class: 'counter', 'aria-live': 'polite', 'data-testid': 'counter' });
-    const errors = { locationId: h('div', { class: 'field-error', id: 'e-location', 'data-testid': 'error-location' }), description: h('div', { class: 'field-error', id: 'e-description', 'data-testid': 'error-description' }), priority: h('div', { class: 'field-error', id: 'e-priority', 'data-testid': 'error-priority' }) };
+    const errors = { locationId: h('div', { class: 'field-error', id: 'e-location', 'data-testid': 'error-location' }), emergencyType: h('div', { class: 'field-error', id: 'e-emergency-type', 'data-testid': 'error-emergency-type' }), description: h('div', { class: 'field-error', id: 'e-description', 'data-testid': 'error-description' }), priority: h('div', { class: 'field-error', id: 'e-priority', 'data-testid': 'error-priority' }) };
     const radios = PRIORITIES.map((p) => {
       const input = h('input', { type: 'radio', name: 'priority', value: p, 'data-testid': `priority-${p}` });
       return { input, node: h('label', { class: `radio-card rc-${p.toLowerCase()}` }, input, h('span', { class: 'face' }, h('strong', null, icon('flag'), p), h('small', null, PRIORITY_HELP[p]))) };
@@ -33,6 +34,7 @@ export default {
     const result = h('div', { 'data-testid': 'result' });
     const form = h('form', { class: 'stack', novalidate: true, 'data-testid': 'emergency-form', 'aria-label': 'Register an emergency' },
       h('div', { class: 'field' }, h('label', { for: 'f-location' }, 'Pickup area ', h('span', { class: 'req', 'aria-hidden': 'true' }, '*')), location, h('div', { class: 'hint' }, 'Only pickup areas are listed. Hospitals are destinations and ambulance bases are starting points, so they cannot be an emergency location.'), errors.locationId),
+      h('div', { class: 'field' }, h('label', { for: 'f-emergency-type' }, 'Emergency type ', h('span', { class: 'req', 'aria-hidden': 'true' }, '*')), emergencyType, h('div', { class: 'hint' }, 'The selected type determines which hospitals are suitable destinations.'), errors.emergencyType),
       h('div', { class: 'field' }, h('label', { for: 'f-description' }, 'Description ', h('span', { class: 'req', 'aria-hidden': 'true' }, '*')), description, counter, errors.description),
       h('fieldset', { class: 'field', style: 'border:0;padding:0;margin:0', 'aria-describedby': 'e-priority' }, h('legend', { class: 'label-text', style: 'padding:0;margin-bottom:6px' }, 'Priority ', h('span', { class: 'req', 'aria-hidden': 'true' }, '*')), h('div', { class: 'radio-cards' }, radios.map((r) => r.node)), errors.priority),
       h('div', { class: 'row' }, submit, clearButton));
@@ -50,14 +52,14 @@ export default {
 
     // ---- helpers ----
     const selectedPriority = () => radios.find((r) => r.input.checked)?.input.value || '';
-    const values = () => ({ locationId: location.value, description: description.value, priority: selectedPriority() });
-    const rules = () => ({ locationIds: pickupLocations(store.state.map?.locations).map((l) => l.id), maxLength: store.state.dashboard?.limits?.descriptionMaxLength });
+    const values = () => ({ locationId: location.value, description: description.value, priority: selectedPriority(), emergencyType: emergencyType.value });
+    const rules = () => ({ locationIds: pickupLocations(store.state.map?.locations).map((l) => l.id), maxLength: store.state.dashboard?.limits?.descriptionMaxLength, emergencyTypes: EMERGENCY_TYPES });
 
     function showErrors(errorMap, onlyTouched) {
-      for (const field of ['locationId', 'description', 'priority']) {
+      for (const field of ['locationId', 'emergencyType', 'description', 'priority']) {
         const message = errorMap[field] && (!onlyTouched || touched.has(field) || attempted) ? errorMap[field] : '';
         errors[field].textContent = message;
-        const control = field === 'locationId' ? location : field === 'description' ? description : null;
+        const control = field === 'locationId' ? location : field === 'emergencyType' ? emergencyType : field === 'description' ? description : null;
         if (control) { if (message) control.setAttribute('aria-invalid', 'true'); else control.removeAttribute('aria-invalid'); }
       }
     }
@@ -96,6 +98,8 @@ export default {
     // ---- events ----
     location.addEventListener('blur', () => { touched.add('locationId'); revalidate(); });
     location.addEventListener('change', () => { touched.add('locationId'); revalidate(); });
+    emergencyType.addEventListener('change', () => { touched.add('emergencyType'); revalidate(); });
+    emergencyType.addEventListener('blur', () => { touched.add('emergencyType'); revalidate(); });
     description.addEventListener('blur', () => { touched.add('description'); revalidate(); });
     description.addEventListener('input', () => { updateCounter(); if (touched.has('description') || attempted) revalidate(); });
     radios.forEach((r) => r.input.addEventListener('change', () => { touched.add('priority'); revalidate(); }));
@@ -113,22 +117,22 @@ export default {
         const check = validateEmergencyForm(values(), rules());
         showErrors(check.errors, false);
         if (!check.valid) {
-          const first = ['locationId', 'description', 'priority'].find((f) => check.errors[f]);
-          (first === 'locationId' ? location : first === 'description' ? description : radios[0].input).focus();
+          const first = ['locationId', 'emergencyType', 'description', 'priority'].find((f) => check.errors[f]);
+          (first === 'locationId' ? location : first === 'emergencyType' ? emergencyType : first === 'description' ? description : radios[0].input).focus();
           return;
         }
         try {
           const created = await api.createEmergency(check.clean);
           toast('success', 'Emergency registered', `${created.id} is waiting in position ${created.queuePosition}.`);
-          replaceChildren(result, banner('ok', `${created.id} registered`, `${created.priority} priority at ${created.locationName}. Queue position: ${created.queuePosition}.`,
+          replaceChildren(result, banner('ok', `${created.id} registered`, `${created.emergencyType} emergency · ${created.priority} priority at ${created.locationName}. Queue position: ${created.queuePosition}.`,
             [h('button', { class: 'btn btn-sm btn-primary', type: 'button', 'data-testid': 'go-dispatch', onClick: () => navigate('dispatch', { e: created.id }) }, icon('dispatch'), 'Open in Live Dispatch'),
              h('button', { class: 'btn btn-sm', type: 'button', onClick: () => replaceChildren(result) }, 'Dismiss')]));
           resetForm();
           await store.refresh();
         } catch (error) {
           const apiError = error instanceof ApiError ? error : new ApiError({ status: 0, code: 'UNEXPECTED', message: 'Unexpected error.' });
-          const map = { UNKNOWN_LOCATION: 'locationId', INVALID_PRIORITY: 'priority', INVALID_PICKUP_LOCATION: 'locationId', INVALID_FIELD: 'description' };
-          const field = map[apiError.code];
+          const map = { UNKNOWN_LOCATION: 'locationId', INVALID_PRIORITY: 'priority', INVALID_PICKUP_LOCATION: 'locationId' };
+          const field = map[apiError.code] || (apiError.code === 'INVALID_FIELD' && apiError.message.toLowerCase().includes('emergency type') ? 'emergencyType' : apiError.code === 'INVALID_FIELD' ? 'description' : null);
           if (field) showErrors({ [field]: apiError.message }, false);
           replaceChildren(result, banner('error', 'The emergency was not registered', apiError.message));
           toast('error', 'Not registered', apiError.message);

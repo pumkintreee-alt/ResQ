@@ -1,10 +1,42 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
+  "farePolicy": {
+    "currency": "PKR",
+    "baseFarePkr": 200,
+    "perKmPkr": 50,
+    "perMinutePkr": 10,
+    "note": "Illustrative academic simulation rates only. Not actual ambulance pricing."
+  },
   "hospitals": [
-    { "id": "H01", "name": "Sandeman Provincial (Civil) Hospital", "locationId": "N01" },
-    { "id": "H02", "name": "Bolan Medical Complex Hospital", "locationId": "N02" },
-    { "id": "H03", "name": "Fatima Jinnah Institute of Chest Diseases", "locationId": "N03" },
-    { "id": "H04", "name": "Mohtarma Shaheed Benazir Bhutto General Hospital", "locationId": "N04" },
-    { "id": "H05", "name": "Sheikh Khalifa Bin Zayed Hospital", "locationId": "N05" }
+    {
+      "id": "H01",
+      "name": "Sandeman Provincial (Civil) Hospital",
+      "locationId": "N01",
+      "specialties": ["General"]
+    },
+    {
+      "id": "H02",
+      "name": "Bolan Medical Complex Hospital",
+      "locationId": "N02",
+      "specialties": ["General"]
+    },
+    {
+      "id": "H03",
+      "name": "Fatima Jinnah Institute of Chest Diseases",
+      "locationId": "N03",
+      "specialties": ["Respiratory"]
+    },
+    {
+      "id": "H04",
+      "name": "Mohtarma Shaheed Benazir Bhutto General Hospital",
+      "locationId": "N04",
+      "specialties": ["General"]
+    },
+    {
+      "id": "H05",
+      "name": "Sheikh Khalifa Bin Zayed Hospital",
+      "locationId": "N05",
+      "specialties": ["Cardiac"]
+    }
   ]
 }

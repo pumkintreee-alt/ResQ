@@ -2,8 +2,7 @@
 import { api } from '../api.js';
 import { h, replaceChildren, runOnce, toast, banner, typedConfirmDialog } from '../ui.js';
 import { icon } from '../icons.js';
-import { loadLeaflet } from '../mapview.js';
-import { splitLocations } from '../geo.js';
+import { isVerified } from '../geo.js';
 import { resetSimulation } from '../actions.js';
 
 export default {
@@ -39,25 +38,27 @@ export default {
     function renderData() {
       const { dashboard, map } = store.state;
       if (!dashboard || !map) { replaceChildren(data, h('p', { class: 'hint' }, 'Loading…')); return; }
-      const { mappable } = splitLocations(map.locations);
       replaceChildren(data, h('div', { class: 'stack-sm' },
         kv([['Locations', String(dashboard.counts.locations)], ['Roads', String(dashboard.counts.roads)], ['Hospitals', String(dashboard.counts.hospitals)],
           ['Ambulances (simulated)', String(dashboard.counts.ambulancesAvailable + dashboard.counts.ambulancesBusy)],
-          ['Locations with verified coordinates', `${mappable.length} of ${map.locations.length}`],
+          ['Locations with field-verified coordinates', `${map.locations.filter(isVerified).length} of ${map.locations.length}`],
           ['Assumed average speed (ETAs)', `${dashboard.assumedAverageSpeedKmh} km/h`],
           ['Longest description', `${dashboard.limits.descriptionMaxLength} characters`]])));
     }
 
     // ---- map support ----
-    let leafletMessage = 'Not checked yet.';
-    const leafletButton = h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'check-map', onClick: (e) => runOnce(e.currentTarget, async () => {
-      try { await loadLeaflet(); leafletMessage = 'Leaflet is installed. The real map is used when locations have verified coordinates.'; }
-      catch (error) { leafletMessage = `${error.message} Copy leaflet.js and leaflet.css into frontend/vendor/leaflet/ to enable the real map.`; }
+    let mapMessage = 'Not checked yet.';
+    const mapButton = h('button', { class: 'btn btn-sm', type: 'button', 'data-testid': 'check-map', onClick: (e) => runOnce(e.currentTarget, async () => {
+      const canvas = document.createElement('canvas');
+      const supported = typeof canvas.getContext === 'function' && !!canvas.getContext('2d');
+      mapMessage = supported
+        ? 'Canvas map renderer is available. Live Dispatch draws the bounded OSM vector road network and C++ Dijkstra overlays in the same map panel.'
+        : 'This browser does not provide the 2D canvas required by the ResQ vector map.';
       renderMapSupport();
     }) }, icon('map'), 'Check map support');
     function renderMapSupport() {
-      replaceChildren(mapSupport, h('p', { 'data-testid': 'leaflet-message' }, leafletMessage),
-        h('p', { class: 'hint' }, 'The map only draws locations whose coordinates are marked verified. Without them, Live Dispatch shows a schematic network diagram instead. Map tiles come from OpenStreetMap and need an internet connection.'), leafletButton);
+      replaceChildren(mapSupport, h('p', { 'data-testid': 'map-message' }, mapMessage),
+        h('p', { class: 'hint' }, 'Live Dispatch renders the downloaded OpenStreetMap road geometry locally on a compact canvas limited to the ResQ service area. Named OSM roads and the 16 ResQ places are labelled on the map; C++ Dijkstra exploration and the final selected path are drawn on that same map. No external map tiles or separate browser tab are required. Original ResQ anchor coordinates and road access remain unverified until checked against local knowledge. An internet connection is needed for the ResQ application itself, but not for the vector road drawing once its data is loaded.'), mapButton);
     }
 
     // ---- refresh settings ----
@@ -96,7 +97,7 @@ export default {
     }));
 
     root.append(h('div', { class: 'grid two', style: 'align-items:start' },
-      h('div', { class: 'stack' }, card('network', 'Connection', connection), card('shield', 'Road data', data), card('map', 'Map', mapSupport)),
+      h('div', { class: 'stack' }, card('network', 'Connection', connection)),
       h('div', { class: 'stack' }, card('settings', 'Preferences', settingsBody), card('clock', 'Simulation speed', speedBody),
         card('info', 'About ResQ',
           h('p', null, 'ResQ is an educational data-structures-and-algorithms project that simulates ambulance dispatch for selected locations in Quetta.'),

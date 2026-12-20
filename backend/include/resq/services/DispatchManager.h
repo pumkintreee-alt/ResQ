@@ -44,6 +44,13 @@ namespace resq {
 // Longest accepted emergency description (characters).
 inline constexpr std::size_t kDefaultMaxDescriptionLength = 200;
 
+struct FareBreakdown {
+    double basePkr = 0.0;
+    double distancePkr = 0.0;
+    double timePkr = 0.0;
+    double totalPkr = 0.0;
+};
+
 // Costs and ETAs are compared after rounding to 1/1,000,000, so two values that
 // differ only by floating-point noise count as a TIE.
 inline constexpr double kDistanceKeyScale = 1000000.0;
@@ -112,6 +119,9 @@ struct HospitalOption {
     bool reachable = false;
     double distanceKm = 0.0;          // incident -> hospital (when reachable)
     double estimatedMinutes = 0.0;    // SIMULATED traffic-adjusted ETA
+    bool eligible = false;            // hospital supports this emergency category
+    std::vector<std::string> specialties;
+    FareBreakdown fare;
     std::vector<std::string> routeLocationIds;
 };
 
@@ -203,7 +213,8 @@ public:
     // is not a positive number. All ambulances start Available, all roads Clear.
     OpResult initialize(Graph graph, std::vector<Ambulance> ambulances,
                         std::vector<Hospital> hospitals, double assumedSpeedKmh,
-                        std::size_t maxDescriptionLength = kDefaultMaxDescriptionLength);
+                        std::size_t maxDescriptionLength = kDefaultMaxDescriptionLength,
+                        FarePolicy farePolicy = {});
 
     // Locations that can NOT be an emergency pickup (hospitals, ambulance bases).
     // Empty by default. Unknown ids are ignored.
@@ -217,7 +228,8 @@ public:
 
     // --- emergencies ---------------------------------------------------
     OpResult registerEmergency(const std::string& locationId, const std::string& description,
-                               Priority priority, Emergency& created);
+                               Priority priority, Emergency& created,
+                               const std::string& emergencyType = "General");
     std::optional<Emergency> nextEmergency() const;       // head of the queue
     std::vector<Emergency> waitingQueue() const;           // Pending, in service order
     int queuePositionOf(const std::string& emergencyId) const;  // 1-based, 0 = not waiting
@@ -277,6 +289,7 @@ public:
     const Ambulance* findAmbulance(const std::string& ambulanceId) const;
     const Hospital* findHospital(const std::string& hospitalId) const;
     double assumedSpeedKmh() const;
+    const FarePolicy& farePolicy() const { return farePolicy_; }
     std::size_t maxDescriptionLength() const { return maxDescriptionLength_; }
     DashboardStats stats() const;
 
@@ -290,6 +303,8 @@ private:
     OpResult requireNextPending(const std::string& emergencyId, const Emergency*& found) const;
     Ambulance* findAmbulanceMutable(const std::string& ambulanceId);
     double etaFromCost(double costKm) const;
+    bool hospitalSupports(const Hospital& hospital, const std::string& emergencyType) const;
+    FareBreakdown calculateFare(double distanceKm, double minutes) const;
     std::vector<std::string> locationIdsOf(const std::vector<int>& path) const;
     std::vector<RouteSegment> segmentsOf(const PathResult& path) const;
     AmbulanceCandidate makeCandidate(const Ambulance& ambulance, const PathResult& fastest,
@@ -306,6 +321,7 @@ private:
     std::vector<Ambulance> ambulances_;
     std::vector<Hospital> hospitals_;
     double assumedSpeedKmh_ = 0.0;
+    FarePolicy farePolicy_;
     std::size_t maxDescriptionLength_ = kDefaultMaxDescriptionLength;
     double timeScale_ = kDefaultTimeScale;
     double simMinutes_ = 0.0;            // simulation clock as of lastRealMs_

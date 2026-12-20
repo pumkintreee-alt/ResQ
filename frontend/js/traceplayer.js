@@ -63,11 +63,11 @@ export function describeEvent(event, nameOf = (id) => id) {
 }
 
 // A small playback controller (timer-based). `onChange(stepCount)` is called after every change.
-export function createPlayer(totalSteps, onChange, { intervalMs = 450, setTimer = setInterval, clearTimer = clearInterval } = {}) {
+export function createPlayer(totalSteps, onChange, { intervalMs = 450, setTimer = setInterval, clearTimer = clearInterval, stride = 1 } = {}) {
   let steps = 0, total = totalSteps, timer = null, speed = intervalMs;
   const emit = () => onChange(steps);
   const stopTimer = () => { if (timer !== null) { clearTimer(timer); timer = null; } };
-  const tick = () => { if (steps >= total) { stopTimer(); emit(); return; } steps += 1; if (steps >= total) stopTimer(); emit(); };
+  const tick = () => { if (steps >= total) { stopTimer(); emit(); return; } steps = Math.min(total, steps + stride); if (steps >= total) stopTimer(); emit(); };
   return {
     get steps() { return steps; },
     get total() { return total; },
